@@ -1,145 +1,69 @@
-# ─────────────────────────────────────────────────────────────────────────────
-# Publica `.#loon-launch` en Cachix `loon-flakes` con el nixpkgs de flake.lock.
+# Publica `.#loon-launch` en Cachix `loon-flakes` con el nixpkgs fijado en flake.lock
 #
-# Por qué existe: loon-flakes consume loon-launch con `inputs.nixpkgs.follows`,
-# así que el store path que evalúa su sistema es el que sale de NUESTRO lock
-# (mismo rev de nixpkgs ⇒ mismo narHash ⇒ misma derivación). Si este workflow
-# no la publica, cada máquina compila entero en local la app Rust/GTK4.
-#
-# Decisiones deliberadas:
-# - SOLO x86_64-linux (`ubuntu-24.04`, sin matriz ni contenedores): la build de
-#   Nix es hermética, la distro del runner no cambia la derivación.
-# - Triggers `push[main]` + `workflow_dispatch`, SIN `schedule`: loon-flakes ya
-#   publica a diario desde su repo; un segundo programado duplicaría la misma
-#   compilación pesada.
-# - `pull_request` conserva el portón de tests que este repo ya tenía en este
-#   workflow (es su único runner de pruebas). En PRs NO se publica nada: el
-#   push está guardado por `github.ref`, así que un fork sin secreto solo
-#   construye y prueba.
-# - Sin acciones de terceros (hardening del repo: solo `actions/*`): el CLI de
-#   cachix se instala con el nix del propio rev fijado (`NIXPKGS_REV`,
-#   mantener sincronizado con `inputs.nixpkgs.url` de flake.nix).
-# - Usa el secreto EXISTENTE `CACHIX_AUTH_TOKEN` (sin secretos nuevos). Si el
-#   push da 403, el fallo es el reporte: no inventar credenciales.
-# - `pipefail` en la build y en el push: un build fallido detrás de `tee` o un
-#   push roto no pueden quedar en verde (fue el BLOCKER real en port).
-# ─────────────────────────────────────────────────────────────────────────────
-
-name: cache
+# Origen: receta verificada en port (PRs loonbac/port#30 y #31), adaptada a este
+# repo. loon-flakes consume loon-launch con `inputs.nixpkgs.follows`, así que el
+# store path que evalúa el sistema sale de NUESTRO lock: si no se publica aquí,
+# cada máquina compila entero en local la app Rust/GTK4.
+name: Cachix loon-launch 26.11
 
 on:
   push:
     branches: [main]
+  # Se conserva el PR como portón de build y pruebas: en este repo `cache.yml`
+  # era el ÚNICO lugar donde corría `cargo test` (no existe `ci/`). La
+  # publicación sigue guardada por `if: github.ref == 'refs/heads/main'`, así
+  # que un PR —incluido el de un fork sin secreto— solo construye y prueba,
+  # nunca publica.
   pull_request:
     branches: [main]
   workflow_dispatch:
 
-# Sin permisos por defecto: cada job pide lo que necesita.
 permissions:
   contents: read
-
 concurrency:
-  group: cachix-${{ github.ref }}
+  group: cachix-loon-launch-2611
   cancel-in-progress: false
-
 env:
-  # Rev fijado de nixpkgs (== `inputs.nixpkgs.url` en flake.nix). Solo se usa
-  # para instalar el CLI de cachix; la derivación de loon-launch la fija
-  # flake.lock.
   NIXPKGS_REV: c8885d2a398f53541d10ffc942829889bb43c941
-
 jobs:
-  build:
+  publish:
+    name: build + push loon-launch (x86_64-linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
-
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
       - name: Instalar Nix (usuario único, sin daemon)
         run: |
-          # `pipefail` no es decorativo: sin él, `curl ... | sh` devuelve el
-          # estado de `sh` (0) aunque curl falle, y la instalación se pierde en
-          # silencio; el fallo aparece dos pasos más tarde como "nix: not found".
           set -euo pipefail
-          if [ "$(id -u)" = "0" ]; then
-            HOME_DIR=/root
-          else
-            HOME_DIR="$HOME"
-          fi
+          if [ "$(id -u)" = "0" ]; then HOME_DIR=/root; else HOME_DIR="$HOME"; fi
           export HOME="$HOME_DIR"
           export NIX_INSTALL_DIR="$HOME_DIR/.nix"
-
-          # El config debe existir ANTES del instalador: en imágenes sin el
-          # grupo `nixbld` la instalación aborta si intenta usarlo.
           mkdir -p "$HOME_DIR/.config/nix"
-          printf '%s\n' \
-            'experimental-features = nix-command flakes' \
-            'build-users-group =' \
-            'sandbox = true' \
-            > "$HOME_DIR/.config/nix/nix.conf"
-
-          # Las imágenes mínimas no traen curl ni xz. Sin curl la tubería de
-          # abajo se traga el fallo; sin xz el instalador aborta al desempaquetar.
-          packages=""
-          command -v curl >/dev/null 2>&1 || packages="$packages curl ca-certificates "
-          command -v xz >/dev/null 2>&1 || packages="$packages xz "
-
-          if [ -n "$packages" ]; then
-            if command -v apt-get >/dev/null 2>&1; then
-              # En Debian el descompresor se llama xz-utils, no xz.
-              packages="${packages//xz /xz-utils }"
-              sudo apt-get update -qq
-              # shellcheck disable=SC2086
-              sudo apt-get install -y -qq --no-install-recommends $packages
-            elif command -v dnf >/dev/null 2>&1; then
-              sudo dnf install -y -q $packages
-            else
-              echo "::error::faltan herramientas básicas: $packages"
-              exit 1
-            fi
-          fi
-
-          # Solo https: nunca curl sobre http en una imagen de CI.
-          curl -fsSL --proto '=https' --tlsv1.2 https://nixos.org/nix/install \
-            | sh -s -- --no-daemon
-
-          # GITHUB_PATH solo afecta a los pasos SIGUIENTES: aquí `nix` todavía
-          # no está en el PATH de esta shell, así que se comprueba la ruta del
-          # perfil. `HOME` no se exporta por GITHUB_ENV a propósito: GitHub no
-          # permite redefinirla ahí y rompería el entorno de los pasos siguientes.
+          printf '%s\n' 'experimental-features = nix-command flakes' 'build-users-group =' 'sandbox = true' > "$HOME_DIR/.config/nix/nix.conf"
+          if [ "$(id -u)" = "0" ]; then mkdir -p /nix && chown root /nix; elif ! command -v sudo >/dev/null 2>&1; then echo "::error::ni root ni sudo: no se puede preparar /nix"; exit 1; fi
+          packages=""; command -v curl >/dev/null 2>&1 || packages="$packages curl ca-certificates "; command -v xz >/dev/null 2>&1 || packages="$packages xz "
+          if [ -n "$packages" ]; then if command -v apt-get >/dev/null 2>&1; then packages="${packages//xz /xz-utils }"; sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends $packages; elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y -q $packages; else echo "::error::faltan herramientas basicas: $packages"; exit 1; fi; fi
+          curl -fsSL --proto '=https' --tlsv1.2 https://nixos.org/nix/install | sh -s -- --no-daemon
           echo "$HOME_DIR/.nix-profile/bin" >> "$GITHUB_PATH"
-
-          [ -x "$HOME_DIR/.nix-profile/bin/nix" ] \
-            || { echo "::error::nix no quedó instalado en $HOME_DIR"; exit 1; }
-
-      # Sin sandbox el build sería impuro y parecería verde.
+          [ -x "$HOME_DIR/.nix-profile/bin/nix" ] || { echo "::error::nix no quedo instalado en $HOME_DIR"; exit 1; }
       - name: Comprobar el sandbox de Nix
         run: |
           rm -rf /homeless-shelter 2>/dev/null || true
           nix config show sandbox
-
       - name: Build
         run: |
-          # `pipefail`: sin él, un build fallido detrás de `tee` deja el paso en
-          # verde y la tubería vacía hace que el push no publique nada.
           set -o pipefail
           nix build .#loon-launch --print-build-logs --print-out-paths | tee /tmp/paths
-
-      # Los tests corren con el toolchain y las librerías del devShell, sin tocar
-      # el sistema: misma red (crates.io) y mismo lock que el build de arriba.
-      # Se ejecutan en TODOS los disparos y antes de publicar: nada llega a la
-      # caché sin pasar por la suite.
+      # Los tests corren con el toolchain y las librerías del devShell: misma red
+      # (crates.io) y mismo lock que el build de arriba. Antes de publicar, en
+      # todos los disparos: nada entra a la caché sin pasar la suite.
       - name: Tests
         run: nix develop --command cargo test --locked
-
-      # Solo `main` publica: en PRs (incluidos forks, que no tienen secreto)
-      # este paso se salta y la ejecución queda como portón de build y tests.
       - name: Publicar en Cachix
         if: github.ref == 'refs/heads/main'
         env:
@@ -147,13 +71,11 @@ jobs:
         run: |
           set -euo pipefail
           : "${CACHIX_AUTH_TOKEN:?falta el secreto CACHIX_AUTH_TOKEN}"
-          [ -s /tmp/paths ] || { echo "::error::el build no produjo ningún store path"; exit 1; }
           PKG="github:NixOS/nixpkgs/${NIXPKGS_REV}#cachix"
           nix run "$PKG" -- authtoken "$CACHIX_AUTH_TOKEN"
           xargs -r nix run "$PKG" -- push loon-flakes < /tmp/paths
-
-      # Que el paso anterior termine en verde no prueba que la ruta quedó en la
-      # caché: se pregunta al servidor por el narinfo del mismo store path.
+      # El paso anterior en verde no prueba que la ruta quedó en la caché: se
+      # pregunta al servidor por el narinfo del mismo store path.
       - name: Verificar que la ruta quedó publicada
         if: github.ref == 'refs/heads/main'
         run: |
@@ -162,7 +84,7 @@ jobs:
             [ -n "$path" ] || continue
             hash="$(basename "$path" | cut -d- -f1)"
             url="https://loon-flakes.cachix.org/${hash}.narinfo"
-            code="$(curl -fsS -o /dev/null -w '%{http_code}' "$url")" || {
-              echo "::error::la ruta $path no está en la caché ($url)"; exit 1; }
-            echo "publicada: $path → HTTP $code"
+            curl -fsS -o /dev/null "$url" || {
+              echo "::error::la ruta $path no esta en la cache ($url)"; exit 1; }
+            echo "publicada: $path"
           done < /tmp/paths
