@@ -51,16 +51,6 @@ jobs:
           curl -fsSL --proto '=https' --tlsv1.2 https://nixos.org/nix/install | sh -s -- --no-daemon
           echo "$HOME_DIR/.nix-profile/bin" >> "$GITHUB_PATH"
           [ -x "$HOME_DIR/.nix-profile/bin/nix" ] || { echo "::error::nix no quedo instalado en $HOME_DIR"; exit 1; }
-      - name: Cache de Nix
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.nix-profile
-            /nix/var/nix/gcroots
-            /nix/store
-          key: nix-cachix-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock') }}
-          restore-keys: |
-            nix-cachix-
       - name: Comprobar el sandbox de Nix
         run: |
           rm -rf /homeless-shelter 2>/dev/null || true
