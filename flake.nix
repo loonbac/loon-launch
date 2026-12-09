@@ -1,7 +1,13 @@
 {
   description = "loon-launch — app launcher Wayland para niri (Rust/GTK4)";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  # Rev exacto de nixpkgs que usa el consumidor loon-flakes (rama
+  # feat/nixos-26-11), no la rama flotante: con `inputs.nixpkgs.follows` el
+  # sistema evalúa el store path que sale de NUESTRO lock, así que los narHash
+  # tienen que coincidir. Al moverlo, avisar a loon-flakes: si sus revs
+  # divergen, la caché publicada no le sirve a nadie.
+  # Mantener sincronizado con `NIXPKGS_REV` de `.github/workflows/cache.yml`.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/c8885d2a398f53541d10ffc942829889bb43c941";
 
   outputs = { self, nixpkgs }:
     let
