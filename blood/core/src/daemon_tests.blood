@@ -1,0 +1,187 @@
+namespace loon.core.daemon_tests
+
+test "runtime_and_socket_paths_live_in_xdg_runtime_dir" {
+    assert loon.core.daemon.runtime_dir_from(.Some("/run/user/1000"), .Some("/home/amigo")) == "/run/user/1000"
+    assert loon.core.daemon.runtime_dir_from(.None, .Some("/home/amigo")) == "/home/amigo/.cache/loon-launch"
+    assert loon.core.daemon.runtime_dir_from(.Some(""), .Some("/home/amigo")) == "/home/amigo/.cache/loon-launch"
+    assert loon.core.daemon.runtime_dir_from(.None, .None) == "/tmp/loon-launch"
+    assert loon.core.daemon.lock_path("/run/user/1000") == "/run/user/1000/loon-launch"
+    assert loon.core.daemon.socket_path("/run/user/1000") == "/run/user/1000/loon-launch.sock"
+}
+
+test "request_args_match_rust_wallpapers_detection" {
+    let empty: [str] = []
+    assert loon.core.daemon.parse_args(empty) is .Toggle
+    assert loon.core.daemon.parse_args(["wallpapers"]) is .Wallpapers
+    assert loon.core.daemon.parse_args(["--foo", "wallpapers"]) is .Wallpapers
+    assert loon.core.daemon.parse_args(["app.desktop"]) is .Toggle
+}
+
+test "request_wire_roundtrip_and_rejects_garbage" {
+    assert loon.core.daemon.encode_request(.Toggle) == "toggle\n"
+    assert loon.core.daemon.encode_request(.Wallpapers) == "wallpapers\n"
+    assert loon.core.daemon.decode_request("toggle\n") == .Some(.Toggle)
+    assert loon.core.daemon.decode_request("  wallpapers \n") == .Some(.Wallpapers)
+    assert loon.core.daemon.decode_request("toggle") == .Some(.Toggle)
+    assert loon.core.daemon.decode_request("") == .None
+    assert loon.core.daemon.decode_request("bogus\n") == .None
+    assert loon.core.daemon.decode_request("wallpapers extra\n") == .None
+}
+
+test "toggle_and_wallpapers_are_exclusive_single_window_visibility" {
+    let initial = loon.core.daemon.initial_visibility()
+    assert initial is .Hidden
+    assert !loon.core.daemon.is_visible(initial)
+
+    let (shown, eff) = loon.core.daemon.apply_request(initial, .Toggle, 100u64)
+    match shown {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 100u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    match eff {
+        .Show { mode } => assert mode is .Apps
+        _ => assert false
+    }
+    assert loon.core.daemon.is_visible(shown)
+
+    let (hidden, eff2) = loon.core.daemon.apply_request(shown, .Toggle, 200u64)
+    assert hidden is .Hidden
+    assert eff2 is .Hide
+
+    let (wp, eff3) = loon.core.daemon.apply_request(hidden, .Wallpapers, 300u64)
+    match wp {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 300u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    match eff3 {
+        .Show { mode } => assert mode is .Wallpapers
+        _ => assert false
+    }
+
+    // Rust `build_ui` hides an already-visible window even when invoked with
+    // `wallpapers`; only the hidden -> shown transition uses the requested mode.
+    let (hidden2, eff4) = loon.core.daemon.apply_request(wp, .Wallpapers, 400u64)
+    assert hidden2 is .Hidden
+    assert eff4 is .Hide
+}
+
+test "escape_hides_visible_window_and_ignores_hidden" {
+    let shown = loon.core.daemon.show(.Hidden, 500u64)
+    assert loon.core.daemon.is_visible(shown)
+    let (after, eff) = loon.core.daemon.on_escape(shown)
+    assert after is .Hidden
+    assert eff is .Hide
+    let (still, eff2) = loon.core.daemon.on_escape(.Hidden)
+    assert still is .Hidden
+    assert eff2 is .None
+}
+
+test "blur_before_settle_grace_is_ignored_without_retry" {
+    let shown = loon.core.daemon.show(.Hidden, 1000u64)
+    let blurred = loon.core.daemon.on_blur(shown, 1000u64)
+    match blurred {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 1000u64
+            assert blur_due_ms == .Some(1120u64)
+        }
+        _ => assert false
+    }
+    let before_due = loon.core.daemon.on_tick(blurred, 1119u64)
+    match before_due {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms == .Some(1120u64)
+        _ => assert false
+    }
+    // Due fires at shown + 120 ms (< 250 ms settle): no hide, and the one-shot
+    // timeout ends without scheduling a retry (Rust glib timeout_add_local_once).
+    let checked = loon.core.daemon.on_tick(blurred, 1120u64)
+    match checked {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 1000u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    let later = loon.core.daemon.on_tick(checked, 2000u64)
+    match later {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms is .None
+        _ => assert false
+    }
+}
+
+test "blur_after_settle_triggers_single_check_and_hides" {
+    let shown = loon.core.daemon.show(.Hidden, 1000u64)
+    // Boundary: shown + 250 ms is settled (SETTLE duration compare is >=).
+    let blurred = loon.core.daemon.on_blur(shown, 1130u64)
+    match blurred {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms == .Some(1250u64)
+        _ => assert false
+    }
+    let before = loon.core.daemon.on_tick(blurred, 1249u64)
+    match before {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms == .Some(1250u64)
+        _ => assert false
+    }
+    let hidden = loon.core.daemon.on_tick(blurred, 1250u64)
+    assert hidden is .Hidden
+
+    // One millisecond earlier never reaches the settle threshold at its due time.
+    let blurred2 = loon.core.daemon.on_blur(shown, 1129u64)
+    let checked2 = loon.core.daemon.on_tick(blurred2, 1249u64)
+    match checked2 {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms is .None
+        _ => assert false
+    }
+}
+
+test "focus_cancels_pending_blur_check" {
+    let shown = loon.core.daemon.show(.Hidden, 1000u64)
+    let blurred = loon.core.daemon.on_blur(shown, 1000u64)
+    let focused = loon.core.daemon.on_focus(blurred)
+    match focused {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 1000u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    let later = loon.core.daemon.on_tick(focused, 2000u64)
+    match later {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms is .None
+        _ => assert false
+    }
+}
+
+test "show_resets_settle_clock_and_pending_blur" {
+    let shown = loon.core.daemon.show(.Hidden, 1000u64)
+    let blurred = loon.core.daemon.on_blur(shown, 1000u64)
+    let reshown = loon.core.daemon.show(blurred, 1500u64)
+    match reshown {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 1500u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    let after_hide = loon.core.daemon.hide(reshown)
+    assert after_hide is .Hidden
+    let shown2 = loon.core.daemon.show(after_hide, 3000u64)
+    match shown2 {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 3000u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+}
+
+test "blur_and_tick_on_hidden_are_noop" {
+    assert loon.core.daemon.on_blur(.Hidden, 100u64) is .Hidden
+    assert loon.core.daemon.on_focus(.Hidden) is .Hidden
+    assert loon.core.daemon.on_tick(.Hidden, 100u64) is .Hidden
+}

@@ -63,6 +63,16 @@ pub fn Screen.enter_wallpaper_mode(mut s: Screen) {
     s.repopulate()
 }
 
+/// Vuelve al modo apps al reabrir el daemon sin argumento `wallpapers`
+/// (equivalente a `apply_chrome(..., false)` + `set_wallpaper_mode(false, false)`
+/// y query limpia de `present_and_focus` en `src/ui/mod.rs:339-420`).
+pub fn Screen.enter_apps_mode(mut s: Screen) {
+    s.wallpaper_mode = false
+    s.wallpaper_static = false
+    s.query = ""
+    s.repopulate()
+}
+
 /// Tab en modo fondos: alterna animados/estáticos, limpia query y vuelve a 0,
 /// como `keys.rs` (`set_wallpaper_mode(true, show_static)` + repopulate).
 pub fn Screen.toggle_wallpaper_kind(mut s: Screen) {

@@ -19,7 +19,7 @@ pub enum Msg {
     Submit
     EnterReleased
     HoldTick
-    Quit
+    Hide
 }
 
 struct State {
@@ -29,6 +29,9 @@ struct State {
     /// Acento fijado por un fondo estático (mismo estado que `PINNED_ACCENT`
     /// de `src/ui/palette.rs`): `.None` sigue al archivo; `.Some(v)` lo fija.
     pinned_accent: Option<Option<u32>>
+    /// Visibilidad explícita del daemon (`loon.core.daemon.Visibility`).
+    /// Arranca oculta y sobrevive a todos los toggles en memoria.
+    visibility: loon.core.daemon.Visibility
 }
 
 fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -49,6 +52,7 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         hold: loon_launch.state.HoldState.Idle
         theme: loon_launch.palette.theme_for_accent(effective)
         pinned_accent: pinned
+        visibility: loon.core.daemon.initial_visibility()
     }
 }
 
@@ -59,14 +63,12 @@ fn launch_item(item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
     match kind {
         .App { exec } => {
             let _ = loon_launch.launch.spawn_exec(exec)
-            cmds.quit()
         }
         .Power { argv } => {
             let _ = loon_launch.launch.spawn_argv(argv)
-            cmds.quit()
         }
         .WallpaperMode => ()
-        .None => cmds.quit()
+        .None => ()
     }
     move cmds
 }
@@ -93,7 +95,9 @@ fn run_item(mut s: State, item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) 
         let effective = loon.core.wallpapers.resolve_accent(s.pinned_accent, file_accent)
         s.theme = loon_launch.palette.theme_for_accent(effective)
     }
-    launch_item(item, move cmds)
+    let next = launch_item(item, move cmds)
+    s.visibility = loon.core.daemon.hide(s.visibility)
+    move next
 }
 
 /// Respuesta a KeyUp del campo: solo Enter soltado decide el hold.
@@ -151,7 +155,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let bar_style = v.style(ui.Style { bg: .Some(text), radius: 2.0 })
 
     // Fallback a nivel ventana (si el campo no tuviera foco).
-    v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
     v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
     v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
@@ -189,7 +193,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
         v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
-        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
         if s.screen.wallpaper_mode {
             v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
             v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
@@ -261,7 +265,8 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return move cmds
             }
             let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
-                cmds.quit()
+                s.hold = .Idle
+                s.visibility = loon.core.daemon.hide(s.visibility)
                 return move cmds
             }
             if loon.core.filter.requires_hold(item.exec) {
@@ -287,25 +292,68 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.hold = .Idle
             if armed {
                 let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                    s.visibility = loon.core.daemon.hide(s.visibility)
                     return move cmds
                 }
                 return run_item(mut s, item, move cmds)
             }
         }
-        .Quit => {
-            cmds.quit()
+        .Hide => {
+            s.hold = .Idle
+            s.visibility = loon.core.daemon.hide(s.visibility)
         }
     }
     move cmds
 }
 
-fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+/// Aplica una orden IPC al estado de la app: la máquina pura decide
+/// visibilidad/modo; `pinned_accent` y el resto del Estado quedan intactos
+/// entre aperturas (memoria del daemon).
+fn apply_ipc(mut s: State, req: loon.core.daemon.Request, at_ms: u64) {
+    let (vis, effect) = loon.core.daemon.apply_request(s.visibility, req, at_ms)
+    s.visibility = vis
+    match effect {
+        .Show { mode } => {
+            s.hold = .Idle
+            match mode {
+                .Apps => s.screen.enter_apps_mode()
+                .Wallpapers => s.screen.enter_wallpaper_mode()
+            }
+        }
+        .Hide => {
+            s.hold = .Idle
+        }
+        .None => ()
+    }
+}
+
+/// Segunda invocación: envía la orden a la primaria por el socket local y sale
+/// sin abrir ventana.
+fn secondary(dir: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let args = std.os.args()
+    let req = loon.core.daemon.parse_args(args)
+    let socket = loon.core.daemon.socket_path(dir.clone())
+    let sent = loon_launch.daemon.send_request(socket, req)
+    if sent { 0u8 } else { 1u8 }
+}
+
+fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+    let socket_path = loon.core.daemon.socket_path(runtime_dir.clone())
+    loon_launch.daemon.remove_socket_quiet(socket_path.clone())
+    let listener_opt = loon_launch.daemon.open_listener(socket_path.clone())
+    let .Some(listener) = listener_opt else { return 2u8 }
+    defer std.sys.Net.close_quiet(move listener)
+
     let sh = ui.Window.open_layer(
         WIDTH,
         HEIGHT,
         "loon-launch",
         ui.tokens.Theme.Dark,
-        ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating },
+        ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating, start_hidden: true },
         ui.WaylandOptions {
             layer: .Some(.Overlay)
             keyboard: .Exclusive
@@ -317,30 +365,91 @@ fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sy
     let state = new_state()
     let text = ui.OutlineText { advance: 8.0 }
 
-    // Primer frame antes de mostrar: registra el control del campo.
+    // Primer frame oculto (`start_hidden`): registra el control del campo.
     let kind0 = scene.step_host_with(state, mut sh, draw)
     let _ = sh.present(mut scene, kind0, scene.wants_frame())
-    // Enfocar el campo de búsqueda (equivalente al grab_focus de Rust).
-    scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("search") }, draw, on)
-    let kind1 = scene.step_host_with(state, mut sh, draw)
-    let _ = sh.present(mut scene, kind1, scene.wants_frame())
 
     let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let ev = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
     let open = true
+    let applied_visible = false
+    let was_focused = false
     while open {
+        let now = now_ms()
+        // 1) Órdenes IPC pendientes (tope acotado por vuelta).
+        for _ in 0..8u64 {
+            let req_opt = loon_launch.daemon.next_request(listener)
+            let .Some(req) = req_opt else { break }
+            apply_ipc(mut state, req, now)
+            scene.invalidate()
+        }
+        // 2) Sincroniza la ventana nativa con la visibilidad pura.
+        let want_visible = loon.core.daemon.is_visible(state.visibility)
+        if want_visible != applied_visible {
+            sh.set_visible(want_visible)
+            applied_visible = want_visible
+            if want_visible {
+                scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("search") }, draw, on)
+                scene.invalidate()
+            } else {
+                was_focused = false
+            }
+        }
+        // 3) Eventos de ventana (16 ms: timers, teclado y foco).
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
         open = sh.poll_inputs_with(16u64, mut into, mut scene, mut state, text, draw, on)
-        if open {
-            let kind = scene.step_host_with(state, mut sh, draw)
-            if !(kind is ui.engine.FrameKind.Idle) {
-                let _ = sh.present(mut scene, kind, scene.wants_frame())
+        if !open { break }
+        // 4) Foco del panel: imita `activate`/`connect_leave` de GTK.
+        let focused_now = sh.panel_has_key_focus()
+        if want_visible && focused_now != was_focused {
+            if focused_now {
+                state.visibility = loon.core.daemon.on_focus(state.visibility)
+            } else {
+                state.visibility = loon.core.daemon.on_blur(state.visibility, now_ms())
             }
+            was_focused = focused_now
+        } else if !want_visible {
+            was_focused = false
+        }
+        // 5) Timeout único de blur (120 ms) con gracia SETTLE (250 ms).
+        state.visibility = loon.core.daemon.on_tick(state.visibility, now_ms())
+        let visible_after_tick = loon.core.daemon.is_visible(state.visibility)
+        if visible_after_tick != applied_visible {
+            sh.set_visible(visible_after_tick)
+            applied_visible = visible_after_tick
+            if !visible_after_tick {
+                was_focused = false
+            }
+            scene.invalidate()
+        }
+        // 6) Frame y presentación.
+        let kind = scene.step_host_with(state, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || scene.wants_frame() {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
         }
     }
     0u8
 }
 
-pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    provide { ui.WindowHost } { provide { ui.WaylandHost } { open_panel() } }
+fn run() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+    let dir = loon_launch.daemon.runtime_dir()
+    loon_launch.daemon.ensure_runtime_dir(dir.clone())
+    let lock_path = loon.core.daemon.lock_path(dir.clone())
+    let acquired = try {
+        std.sys.Fs.try_lock_path(lock_path.clone())?
+    }
+    match acquired {
+        .Ok(lock_opt) => match lock_opt {
+            .None => secondary(dir)
+            .Some(lock) => {
+                defer std.sys.Fs.Lock.release(move lock)
+                open_panel(dir)
+            }
+        }
+        .Err(_) => secondary(dir)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+    provide { ui.WindowHost } { provide { ui.WaylandHost } { run() } }
 }
