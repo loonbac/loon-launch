@@ -14,10 +14,13 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       loon-launch = pkgs.callPackage ./default.nix { };
+      # Paquete Blood ADITIVO (T6): `packages.loon-launch` y `default` siguen
+      # siendo el paquete Rust de `default.nix`.
+      loon-launch-blood = pkgs.callPackage ./nix/blood-package.nix { };
     in
     {
       packages.${system} = {
-        inherit loon-launch;
+        inherit loon-launch loon-launch-blood;
         default = loon-launch;
       };
 

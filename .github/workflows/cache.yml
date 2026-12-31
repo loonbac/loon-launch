@@ -59,6 +59,13 @@ jobs:
         run: |
           set -o pipefail
           nix build .#loon-launch --print-build-logs --print-out-paths | tee /tmp/paths
+      # Paquete Blood (T6): ADITIVO al Rust, se publica en la misma corrida. El
+      # store path del Rust también cambia al cambiar .github/ (el source del
+      # flake incluye el árbol completo).
+      - name: Build Blood
+        run: |
+          set -o pipefail
+          nix build .#loon-launch-blood --print-build-logs --print-out-paths | tee -a /tmp/paths
       # Los tests corren con el toolchain y las librerías del devShell: misma red
       # (crates.io) y mismo lock que el build de arriba. Antes de publicar, en
       # todos los disparos: nada entra a la caché sin pasar la suite.
