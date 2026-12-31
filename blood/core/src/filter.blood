@@ -1,0 +1,216 @@
+//! Lógica pura de filtrado y navegación (sin UI).
+//! Referencia Rust: `src/filter.rs`.
+
+namespace loon.core.filter
+
+/// Milisegundos que hay que mantener Enter para una acción disruptiva.
+pub const HOLD_MS: u64 = 900
+
+/// Qué lista se muestra.
+@derive(Eq, Copy)
+pub enum SearchMode {
+    /// Apps y acciones de poder con el prefijo `>`.
+    Apps
+    /// Selector de fondos: `static_only` muestra imágenes en vez de videos.
+    Wallpapers { static_only: bool }
+}
+
+/// Acciones que exigen mantener Enter (solo las que interrumpen la sesión).
+pub fn requires_hold(exec: str) -> bool {
+    let e = std.text.trim(exec)
+    if e.is_empty() || e == "wallpaper-mode" {
+        return false
+    }
+    e == "systemctl poweroff"
+        || e == "systemctl reboot"
+        || e == "systemctl suspend"
+        || e == "systemctl hibernate"
+        || e == "loginctl lock-session"
+}
+
+/// Progreso de la pulsación de 0.0 a 1.0.
+pub fn hold_progress(elapsed_ms: u64) -> f64 {
+    let p = elapsed_ms.to_f64() / HOLD_MS.to_f64()
+    if p < 0.0 {
+        0.0
+    } else if p > 1.0 {
+        1.0
+    } else {
+        p
+    }
+}
+
+/// Si la pulsación ya cumplió el umbral.
+pub fn hold_is_armed(elapsed_ms: u64) -> bool {
+    elapsed_ms >= HOLD_MS
+}
+
+/// Filtra la lista según el modo y la query.
+/// - En `Apps`, el prefijo `>` filtra acciones de poder.
+/// - En `Wallpapers`, no hay prefijo: el texto filtra por nombre.
+/// - `#` no es un prefijo de modo: se trata como texto normal.
+pub fn filter_items(
+    all_apps: [loon.core.models.Item],
+    power: [loon.core.models.Item],
+    wallpapers: [loon.core.models.Item],
+    query: str,
+    mode: SearchMode,
+) -> Vec<loon.core.models.Item> {
+    let q = std.text.lower(query)
+    let shown: Vec<loon.core.models.Item> = []
+
+    match mode {
+        .Wallpapers { static_only } => {
+            let filter = std.text.trim(q)
+            for w in wallpapers {
+                if w.is_header || !w.is_wallpaper || w.is_animated_wallpaper == static_only {
+                    continue
+                }
+                if filter.is_empty() || std.text.contains(std.text.lower(w.name), filter) {
+                    shown.push(w.clone())
+                }
+            }
+        }
+        .Apps => {
+            if q.starts_with(">") {
+                let rest = q[1..q.len()].clone()
+                let filter = std.text.trim(rest)
+                for p in power {
+                    if filter.is_empty() || std.text.contains(std.text.lower(p.name), filter) {
+                        shown.push(p.clone())
+                    }
+                }
+            } else {
+                for app in all_apps {
+                    if std.text.contains(std.text.lower(app.name), q) {
+                        shown.push(app.clone())
+                    }
+                }
+            }
+        }
+    }
+    shown
+}
+
+/// Movimiento de selección con delta: clampa entre 0 y total-1.
+/// Sin items devuelve -1; un índice negativo se ancla a 0.
+pub fn move_selection(sel: i32, delta: i32, total: u64) -> i32 {
+    if total == 0 {
+        return -1
+    }
+    let idx = if sel < 0 { 0 } else { sel + delta }
+    if idx < 0 {
+        0
+    } else if idx >= total.to_i32() {
+        total.to_i32() - 1
+    } else {
+        idx
+    }
+}
+
+/// Navegación en la lista de filas: igual que `move_selection`.
+pub fn move_sel_rowwise(sel: i32, delta: i32, total: u64) -> i32 {
+    move_selection(sel, delta, total)
+}
+
+/// Avanza por un carrusel y envuelve en ambos extremos.
+pub fn move_selection_wrap(sel: i32, delta: i32, total: u64) -> i32 {
+    if total == 0 {
+        return -1
+    }
+    let t = total.to_i32()
+    let current = if sel < 0 || sel >= t { 0 } else { sel }
+    let r = (current + delta) % t
+    if r < 0 {
+        r + t
+    } else {
+        r
+    }
+}
+
+/// Navegación 2D: `positions[i] = (row, col)` del item seleccionable i.
+/// Izquierda/derecha se mueven dentro de la fila; arriba/abajo buscan la fila
+/// siguiente en la misma dirección y eligen la columna más cercana.
+pub fn move_sel_grid(sel: i32, drow: i32, dcol: i32, positions: [(i32, i32)]) -> i32 {
+    if positions.len() == 0 {
+        return -1
+    }
+    let idx = if sel < 0 { 0 } else { sel }
+    if idx >= positions.len().to_i32() {
+        return 0
+    }
+    if drow == 0 && dcol == 0 {
+        return idx
+    }
+    let (r, c) = positions[idx.to_u64()]
+    if dcol != 0 && drow == 0 {
+        let target_c = c + dcol
+        for i in 0..positions.len() {
+            let (rr, cc) = positions[i]
+            if rr == r && cc == target_c {
+                return i.to_i32()
+            }
+        }
+        return idx
+    }
+    let best_i: Option<i32> = .None
+    let best_dr: i32 = 0
+    let best_dc: i32 = 0
+    for i in 0..positions.len() {
+        let (rr, cc) = positions[i]
+        let rd = rr - r
+        let same_dir = if drow > 0 { rd > 0 } else { rd < 0 }
+        if !same_dir {
+            continue
+        }
+        let abs_rd = std.i32.abs(rd)
+        let abs_dc = std.i32.abs(cc - c)
+        let ii = i.to_i32()
+        let better = match best_i {
+            .None => true,
+            .Some(_) => {
+                if abs_rd != best_dr {
+                    abs_rd < best_dr
+                } else if abs_dc != best_dc {
+                    abs_dc < best_dc
+                } else {
+                    let bi = best_i ?? 0
+                    ii < bi
+                }
+            }
+        }
+        if better {
+            best_i = .Some(ii)
+            best_dr = abs_rd
+            best_dc = abs_dc
+        }
+    }
+    best_i ?? idx
+}
+
+/// Normaliza la selección tras un repopulate: fuera de rango -> 0.
+pub fn normalize_selection(sel: i32, total: u64) -> i32 {
+    if total == 0 {
+        -1
+    } else if sel < 0 || sel >= total.to_i32() {
+        0
+    } else {
+        sel
+    }
+}
+
+/// Escribe un carácter (scalar Unicode) al final del texto de búsqueda.
+pub fn apply_char(text: str, c: u32) -> str {
+    let out = text.clone()
+    std.text.push(mut out, std.text.from_scalar(c))
+    out
+}
+
+/// Borra el último carácter (respetando límites UTF-8).
+pub fn apply_backspace(text: str) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let start = std.text.char_start_before(text, text.len())
+    text[0..start].clone()
+}

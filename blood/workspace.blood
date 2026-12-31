@@ -2,6 +2,7 @@ Workspace {
     toolchain: "0.0.28"
     members: [
         "app",
+        "core",
         "vendor/ui/pkg/abi",
         "vendor/ui/pkg/color",
         "vendor/ui/pkg/gpu",

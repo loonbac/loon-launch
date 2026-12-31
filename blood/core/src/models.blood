@@ -1,0 +1,134 @@
+//! Modelo de una app/acción y de las acciones de poder.
+//! Referencia Rust: `src/models.rs` y `src/apps.rs` (`power_actions`).
+
+namespace loon.core.models
+
+/// Una entrada del launcher (app, fondo o cabecera de sección).
+/// Espejo de `Item` de `src/models.rs`; `desktop_path` guarda el id/ruta del
+/// `.desktop` del que salió la entrada (vacío para fondos, cabeceras y poder).
+@derive(Eq)
+pub struct Item {
+    pub name: str
+    pub exec: str
+    pub icon: str
+    pub desktop_path: str = ""
+    pub is_wallpaper: bool = false
+    pub is_animated_wallpaper: bool = false
+    pub is_header: bool = false
+    pub media_path: str = ""
+}
+
+pub fn Item.app(name: str, exec: str, icon: str) -> Item {
+    Item { name: name.clone(), exec: exec.clone(), icon: icon.clone() }
+}
+
+pub fn Item.wallpaper(name: str, exec: str, thumb: str) -> Item {
+    Item {
+        name: name.clone(),
+        exec: exec.clone(),
+        icon: thumb.clone(),
+        is_wallpaper: true,
+    }
+}
+
+pub fn Item.header(name: str) -> Item {
+    Item { name: name.clone(), exec: "", icon: "", is_header: true }
+}
+
+pub fn Item.with_media(move it: Item, path: str) -> Item {
+    Item { media_path: path.clone(), ..it }
+}
+
+pub fn Item.with_animated_wallpaper(move it: Item, animated: bool) -> Item {
+    Item { is_animated_wallpaper: animated, ..it }
+}
+
+pub fn Item.with_desktop_path(move it: Item, path: str) -> Item {
+    Item { desktop_path: path.clone(), ..it }
+}
+
+/// Acciones del menú `>` (ver `power_actions` en `src/apps.rs`).
+@derive(Eq, Copy)
+pub enum PowerAction {
+    WallpaperMode
+    PowerOff
+    Reboot
+    Suspend
+    Hibernate
+    Lock
+}
+
+pub fn PowerAction.name(a: PowerAction) -> str {
+    match a {
+        .WallpaperMode => "Cambiar fondo de pantalla",
+        .PowerOff => "Apagar",
+        .Reboot => "Reiniciar",
+        .Suspend => "Suspender",
+        .Hibernate => "Hibernar",
+        .Lock => "Bloquear",
+    }
+}
+
+pub fn PowerAction.icon(a: PowerAction) -> str {
+    match a {
+        .WallpaperMode => "preferences-desktop-wallpaper",
+        .PowerOff => "system-shutdown",
+        .Reboot => "system-reboot",
+        .Suspend => "system-suspend",
+        .Hibernate => "system-suspend-hibernate",
+        .Lock => "system-lock-screen",
+    }
+}
+
+pub fn PowerAction.exec(a: PowerAction) -> str {
+    match a {
+        .WallpaperMode => "wallpaper-mode",
+        .PowerOff => "systemctl poweroff",
+        .Reboot => "systemctl reboot",
+        .Suspend => "systemctl suspend",
+        .Hibernate => "systemctl hibernate",
+        .Lock => "loginctl lock-session",
+    }
+}
+
+/// Comando equivalente como argv (sin ejecutar nada).
+/// `WallpaperMode` es una acción interna del launcher, no un comando: argv vacío.
+pub fn PowerAction.argv(a: PowerAction) -> Vec<str> {
+    match a {
+        .WallpaperMode => [],
+        .PowerOff => ["systemctl", "poweroff"],
+        .Reboot => ["systemctl", "reboot"],
+        .Suspend => ["systemctl", "suspend"],
+        .Hibernate => ["systemctl", "hibernate"],
+        .Lock => ["loginctl", "lock-session"],
+    }
+}
+
+/// Entrada de menú equivalente a la acción de poder.
+pub fn PowerAction.to_item(a: PowerAction) -> Item {
+    Item.app(a.name(), a.exec(), a.icon())
+}
+
+/// Acción de poder correspondiente a un `exec`, si es una de las conocidas.
+pub fn PowerAction.from_exec(exec: str) -> Option<PowerAction> {
+    let e = std.text.trim(exec)
+    if e == "wallpaper-mode" {
+        return .Some(.WallpaperMode)
+    }
+    if e == "systemctl poweroff" {
+        return .Some(.PowerOff)
+    }
+    if e == "systemctl reboot" {
+        return .Some(.Reboot)
+    }
+    if e == "systemctl suspend" {
+        return .Some(.Suspend)
+    }
+    if e == "systemctl hibernate" {
+        return .Some(.Hibernate)
+    }
+    if e == "loginctl lock-session" {
+        return .Some(.Lock)
+    }
+    .None
+}

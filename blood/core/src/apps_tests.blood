@@ -1,0 +1,179 @@
+namespace loon.core.apps_tests
+
+priv fn entry(content: str) -> Option<loon.core.models.Item> {
+    loon.core.apps.parse_desktop(content, "/usr/share/applications/firefox.desktop")
+}
+
+test "parse_desktop_reads_name_exec_icon_and_path" {
+    let content = "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nIcon=firefox\n"
+    let .Some(it) = entry(content) else {
+        assert false
+        return
+    }
+    assert it.name == "Firefox"
+    assert it.exec == "firefox"
+    assert it.icon == "firefox"
+    assert it.desktop_path == "/usr/share/applications/firefox.desktop"
+    assert !it.is_wallpaper && !it.is_header
+}
+
+test "parse_desktop_strips_every_format_code_token" {
+    let content = "[Desktop Entry]\nName=Editor\nExec=code --new-window %F --wait %U\nIcon=code\n"
+    let .Some(it) = entry(content) else { assert false; return }
+    assert it.exec == "code --new-window --wait"
+}
+
+test "parse_desktop_skips_nodisplay_true" {
+    assert entry("[Desktop Entry]\nName=Hidden\nExec=hidden\nNoDisplay=true\n") == .None
+    // NoDisplay=false no lo oculta.
+    let shown = entry("[Desktop Entry]\nName=Shown\nExec=shown\nNoDisplay=false\n")
+    assert shown != .None
+}
+
+test "parse_desktop_requires_name_and_exec" {
+    assert entry("[Desktop Entry]\nExec=onlyexec\n") == .None
+    assert entry("[Desktop Entry]\nName=OnlyName\n") == .None
+    assert entry("[Desktop Entry]\nName=EmptyExec\nExec=\n") == .None
+}
+
+test "parse_desktop_wraps_terminal_apps_with_ghostty_e" {
+    let .Some(it) = entry("[Desktop Entry]\nName=htop\nExec=htop\nTerminal=true\n") else {
+        assert false
+        return
+    }
+    assert it.exec == "ghostty -e htop"
+    let .Some(normal) = entry("[Desktop Entry]\nName=htop\nExec=htop\nTerminal=false\n") else {
+        assert false
+        return
+    }
+    assert normal.exec == "htop"
+}
+
+test "parse_desktop_ignores_lines_outside_desktop_entry_section" {
+    let content = "[Desktop Action New]\nName=Wrong\nExec=wrong\n\n[Desktop Entry]\nName=Right\nExec=right\nIcon=right\n"
+    let .Some(it) = entry(content) else { assert false; return }
+    assert it.name == "Right"
+    assert it.exec == "right"
+}
+
+test "parse_desktop_stops_at_next_section_header" {
+    let content = "[Desktop Entry]\nName=Right\nExec=right\nIcon=right\n\n[Desktop Action Extra]\nName=Later\nExec=later\nNoDisplay=true\n"
+    let .Some(it) = entry(content) else { assert false; return }
+    assert it.name == "Right"
+    assert it.exec == "right"
+}
+
+test "parse_desktop_trims_lines_and_collapses_exec_whitespace" {
+    // Rust hace `line.trim()` y luego `strip_prefix("Name=")`: el valor conserva
+    // los espacios tras `=`; en Exec se colapsan al unir los tokens.
+    let content = "  [Desktop Entry]  \n  Name = spaced  \n  Name=  My   App  \n  Exec=  mybin   --flag   %f  \n"
+    let .Some(it) = entry(content) else { assert false; return }
+    assert it.name == "  My   App"
+    assert it.exec == "mybin --flag"
+}
+
+test "sort_and_dedup_orders_case_insensitively_and_prefers_waydroid_app" {
+    let apps: Vec<loon.core.models.Item> = [
+        loon.core.models.Item.app("Zed", "zed", "x"),
+        loon.core.models.Item.app("Android Notes", "waydroid app launch com.example.notes", "x"),
+        loon.core.models.Item.app("android notes", "waydroid-app com.example.notes", "x"),
+        loon.core.models.Item.app("Firefox", "firefox", "x"),
+    ]
+    let got = loon.core.apps.sort_and_dedup(mut apps)
+    assert got.len() == 3
+    assert got[0].name == "android notes"
+    assert got[0].exec == "waydroid-app com.example.notes"
+    assert got[1].name == "Firefox"
+    assert got[2].name == "Zed"
+}
+
+test "power_menu_hides_hibernate_when_the_host_cannot_hibernate" {
+    let names: Vec<str> = []
+    for it in loon.core.apps.power_actions(false) {
+        names.push(it.name.clone())
+    }
+    assert !names.contains("Hibernar")
+}
+
+test "power_menu_offers_hibernate_between_suspend_and_lock_when_capable" {
+    let names: Vec<str> = []
+    for it in loon.core.apps.power_actions(true) {
+        names.push(it.name.clone())
+    }
+    assert names.contains("Hibernar")
+    let susp = names.index_of("Suspender")?
+    let hib = names.index_of("Hibernar")?
+    let lock = names.index_of("Bloquear")?
+    assert susp < hib && hib < lock
+    assert names.len() == 6
+}
+
+test "power_menu_keeps_the_actions_that_make_sense_on_a_desktop" {
+    let names: Vec<str> = []
+    for it in loon.core.apps.power_actions(false) {
+        names.push(it.name.clone())
+    }
+    for expected in ["Apagar", "Reiniciar", "Suspender", "Bloquear"] {
+        assert names.contains(expected)
+    }
+    assert names.contains("Cambiar fondo de pantalla")
+    assert names.len() == 5
+}
+
+test "app_discovery_includes_dynamic_flatpak_exports" {
+    let dirs = loon.core.apps.data_dirs_from(.None, .Some("/home/amigo"), .None)
+    assert dirs.contains("/home/amigo/.local/share")
+    assert dirs.contains("/home/amigo/.local/share/flatpak/exports/share")
+    assert dirs.contains("/usr/local/share")
+    assert dirs.contains("/usr/share")
+    assert dirs.contains("/run/current-system/sw/share")
+    assert dirs.contains("/var/lib/flatpak/exports/share")
+
+    let custom = loon.core.apps.data_dirs_from(
+        .Some("/tmp/data-home"),
+        .Some("/home/amigo"),
+        .Some("/opt/a:/opt/b"),
+    )
+    assert custom.contains("/tmp/data-home")
+    assert custom.contains("/tmp/data-home/flatpak/exports/share")
+    assert custom.contains("/opt/a")
+    assert custom.contains("/opt/b")
+    // XDG_DATA_DIRS presente no añade los fallbacks /usr/local/share ni /usr/share.
+    assert !custom.contains("/usr/local/share")
+    assert !custom.contains("/usr/share")
+    assert custom.contains("/run/current-system/sw/share")
+    assert custom.contains("/var/lib/flatpak/exports/share")
+}
+
+test "load_apps_from_scans_desktop_files_ignoring_other_files_and_dirs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("loon-core-apps-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(dir.join("firefox.desktop")?, "[Desktop Entry]\nName=Firefox\nExec=firefox %u\nIcon=firefox\n")?
+        std.sys.write_text(dir.join("hidden.desktop")?, "[Desktop Entry]\nName=Hidden\nExec=hidden\nNoDisplay=true\n")?
+        std.sys.write_text(dir.join("notes.txt")?, "no es desktop")?
+        let got = loon.core.apps.load_apps_from([dir.path()])
+        assert got.len() == 1
+        assert got[0].name == "Firefox"
+        assert got[0].exec == "firefox"
+        assert got[0].desktop_path.ends_with("/firefox.desktop")
+    }
+}
+
+test "application_dirs_append_applications_and_kde" {
+    let dirs = loon.core.apps.application_dirs_from(.Some("/tmp/data-home"), .None, .Some("/opt/a"))
+    assert dirs.contains("/tmp/data-home/applications")
+    assert dirs.contains("/tmp/data-home/applications/kde")
+    assert dirs.contains("/opt/a/applications")
+    assert dirs.contains("/opt/a/applications/kde")
+    // Sin duplicados.
+    let unique = true
+    for i in 0..dirs.len() {
+        for j in 0..dirs.len() {
+            if i != j && dirs[i] == dirs[j] {
+                unique = false
+            }
+        }
+    }
+    assert unique
+}

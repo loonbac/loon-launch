@@ -6,7 +6,7 @@ namespace loon_launch
 pub const WIDTH: f32 = 420.0
 pub const HEIGHT: f32 = 260.0
 
-const ITEMS: [str; 5] = [
+const SAMPLE_ITEMS: [str; 5] = [
     "Terminal",
     "Files",
     "Browser",
@@ -17,9 +17,22 @@ const ITEMS: [str; 5] = [
 @derive(Copy, Eq)
 pub enum Msg { Up, Down, Quit }
 
-@derive(Copy)
 pub struct State {
-    selected: u64 = 0u64
+    selected: u64 = 0u64,
+    names: Vec<str> = [],
+}
+
+fn load_names() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for it in loon.core.apps.load_apps() {
+        out.push(it.name.clone())
+    }
+    if out.is_empty() {
+        for s in SAMPLE_ITEMS {
+            out.push(s.clone())
+        }
+    }
+    out
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -34,10 +47,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
         v.text("title", "loon-launch", title)
         v.col("items", ui.Box { gap: 4.0 }) { mut v =>
-            for i in 0..ITEMS.len() {
+            for i in 0..s.names.len() {
                 let st = if i == s.selected { active } else { normal }
                 v.row_ix(i, ui.Box { style: st }) { mut v =>
-                    v.label(ITEMS[i])
+                    v.label(s.names[i].clone())
                 }
             }
         }
@@ -50,14 +63,14 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if s.selected > 0u64 { s.selected -= 1u64 }
         }
         .Down => {
-            if s.selected + 1u64 < ITEMS.len() { s.selected += 1u64 }
+            if s.selected + 1u64 < s.names.len() { s.selected += 1u64 }
         }
         .Quit => cmds.quit()
     }
     move cmds
 }
 
-fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost } {
+fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let sh = ui.Window.open_layer(
         WIDTH,
         HEIGHT,
@@ -72,11 +85,11 @@ fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost } {
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
-    let state = State {}
+    let state = State { names: load_names() }
     sh.run_with(mut scene, mut state, 16u64, draw, on)
     0u8
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs } {
     provide { ui.WindowHost } { provide { ui.WaylandHost } { open_panel() } }
 }

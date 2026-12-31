@@ -1,0 +1,62 @@
+namespace loon.core.power_tests
+
+test "hibernate_is_offered_with_adequate_disk_swap" {
+    assert loon.core.power.can_hibernate("/dev/nvme0n1p3 partition 16777216 0 -2", 16000000)
+    assert !loon.core.power.can_hibernate("/dev/nvme0n1p3 partition 4000000 0 -2", 16000000)
+    assert loon.core.power.can_hibernate("/dev/sda2 partition 16000000 0 -2", 16000000)
+}
+
+test "hibernate_is_hidden_when_swap_is_too_small" {
+    assert !loon.core.power.can_hibernate("/dev/sda2 partition 8000000 0 -2", 16000000)
+}
+
+test "hibernate_is_hidden_without_swap" {
+    assert !loon.core.power.can_hibernate("", 16000000)
+    assert !loon.core.power.can_hibernate("Filename Type Size Used Priority", 16000000)
+}
+
+test "hibernate_does_not_depend_on_resume_in_the_cmdline" {
+    let laptop_swaps = "/dev/nvme0n1p3 partition 16777216 0 -2"
+    assert loon.core.power.can_hibernate(laptop_swaps, 16000000)
+    assert loon.core.power.mem_total_kib("MemTotal:       16000000 kB") == .Some(16000000)
+    assert loon.core.power.mem_total_kib("no meminfo here") == .None
+}
+
+test "zram_does_not_count_as_a_hibernate_backing_store" {
+    let only_zram = "/dev/zram0 partition 16393724 7722392 100"
+    assert !loon.core.power.has_adequate_swap(1_000, only_zram)
+    let mixed = "/dev/zram0 partition 16393724 7722392 100\n/dev/nvme0n1p3 partition 16777216 0 -2"
+    assert loon.core.power.has_adequate_swap(16_000_000, mixed)
+    assert !loon.core.power.has_adequate_swap(1_000, "")
+}
+
+test "hibernate_needs_a_swap_at_least_as_large_as_ram" {
+    let mem: u64 = 16_000_000
+    assert loon.core.power.has_adequate_swap(mem, "/dev/nvme0n1p3 partition 16777216 0 -2")
+    assert !loon.core.power.has_adequate_swap(mem, "/dev/nvme0n1p3 partition 4000000 0 -2")
+    assert loon.core.power.has_adequate_swap(mem, "/dev/sda2 partition 16000000 0 -2")
+}
+
+test "zram_never_counts_even_when_it_is_large" {
+    assert !loon.core.power.has_adequate_swap(1_000, "/dev/zram0 partition 999999999 0 100")
+}
+
+test "hibernate_is_hidden_when_the_only_swap_is_zram" {
+    assert !loon.core.power.can_hibernate("/dev/zram0 partition 16393724 7578244 100", 32788184)
+}
+
+test "zram_is_rejected_by_name_because_its_type_looks_like_a_disk" {
+    let real_pc_line = "/dev/zram0 partition 16393724 7578244 100"
+    assert !loon.core.power.has_adequate_swap(1_000, real_pc_line)
+}
+
+test "swap_header_skip_and_unknown_kind_and_missing_size" {
+    assert !loon.core.power.has_adequate_swap(0, "Filename Type Size Used Priority")
+    // Tipo desconocido no cuenta.
+    assert !loon.core.power.has_adequate_swap(0, "/dev/sda2 weird 999999999 0 -2")
+    // Sin tercera columna el tamaño es 0; con mem=0 basta con que exista swap de disco.
+    assert loon.core.power.has_adequate_swap(0, "/dev/sda2 partition")
+    assert !loon.core.power.has_adequate_swap(1, "/dev/sda2 partition")
+    // Archivo swap real (file) también cuenta.
+    assert loon.core.power.has_adequate_swap(100, "/swapfile file 200 0 -2")
+}

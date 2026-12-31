@@ -1,0 +1,57 @@
+namespace loon.core.models_tests
+
+test "item_app_defaults_are_not_wallpaper_or_header" {
+    let it = loon.core.models.Item.app("Firefox", "firefox", "firefox-icon")
+    assert it.name == "Firefox"
+    assert it.exec == "firefox"
+    assert it.icon == "firefox-icon"
+    assert it.desktop_path == ""
+    assert !it.is_wallpaper && !it.is_animated_wallpaper && !it.is_header
+    assert it.media_path == ""
+}
+
+test "item_wallpaper_and_header_constructors_set_their_flags" {
+    let w = loon.core.models.Item.wallpaper("▶ reze.mp4", "mpvpaper-wallpaper set 'reze.mp4'", "/tmp/thumb.jpg")
+        .with_media("/home/x/reze.mp4")
+        .with_animated_wallpaper(true)
+    assert w.is_wallpaper && w.is_animated_wallpaper && !w.is_header
+    assert w.icon == "/tmp/thumb.jpg"
+    assert w.media_path == "/home/x/reze.mp4"
+
+    let h = loon.core.models.Item.header("Aplicaciones")
+    assert h.is_header && !h.is_wallpaper
+    assert h.exec == "" && h.icon == ""
+}
+
+test "power_action_maps_names_icons_execs_and_argv" {
+    assert loon.core.models.PowerAction.WallpaperMode.name() == "Cambiar fondo de pantalla"
+    assert loon.core.models.PowerAction.WallpaperMode.exec() == "wallpaper-mode"
+    assert loon.core.models.PowerAction.WallpaperMode.argv() == []
+    assert loon.core.models.PowerAction.PowerOff.name() == "Apagar"
+    assert loon.core.models.PowerAction.PowerOff.icon() == "system-shutdown"
+    assert loon.core.models.PowerAction.PowerOff.exec() == "systemctl poweroff"
+    assert loon.core.models.PowerAction.PowerOff.argv() == ["systemctl", "poweroff"]
+    assert loon.core.models.PowerAction.Reboot.argv() == ["systemctl", "reboot"]
+    assert loon.core.models.PowerAction.Suspend.argv() == ["systemctl", "suspend"]
+    assert loon.core.models.PowerAction.Hibernate.argv() == ["systemctl", "hibernate"]
+    assert loon.core.models.PowerAction.Lock.exec() == "loginctl lock-session"
+    assert loon.core.models.PowerAction.Lock.argv() == ["loginctl", "lock-session"]
+}
+
+test "power_action_from_exec_round_trips_known_commands" {
+    let cases: [(str, loon.core.models.PowerAction)] = [
+        ("wallpaper-mode", loon.core.models.PowerAction.WallpaperMode),
+        ("systemctl poweroff", loon.core.models.PowerAction.PowerOff),
+        ("systemctl reboot", loon.core.models.PowerAction.Reboot),
+        ("systemctl suspend", loon.core.models.PowerAction.Suspend),
+        ("systemctl hibernate", loon.core.models.PowerAction.Hibernate),
+        ("loginctl lock-session", loon.core.models.PowerAction.Lock),
+    ]
+    for c in cases {
+        let (exec, want) = c
+        assert loon.core.models.PowerAction.from_exec(exec) == .Some(want)
+    }
+    assert loon.core.models.PowerAction.from_exec("firefox") == .None
+    assert loon.core.models.PowerAction.from_exec("") == .None
+    assert loon.core.models.PowerAction.from_exec("  systemctl reboot  ") == .Some(loon.core.models.PowerAction.Reboot)
+}

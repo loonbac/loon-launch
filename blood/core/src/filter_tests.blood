@@ -1,0 +1,161 @@
+namespace loon.core.filter_tests
+
+priv fn app(name: str) -> loon.core.models.Item {
+    loon.core.models.Item.app(name, "true", "x")
+}
+
+priv fn wallpaper(name: str, animated: bool) -> loon.core.models.Item {
+    loon.core.models.Item.wallpaper(name, "true", "/tmp/thumb.jpg").with_animated_wallpaper(animated)
+}
+
+priv fn power() -> Vec<loon.core.models.Item> {
+    loon.core.apps.power_actions(false)
+}
+
+test "filter_matches_by_name_case_insensitive" {
+    let apps: Vec<loon.core.models.Item> = [app("Firefox"), app("Ghostty"), app("VS Code")]
+    let got = loon.core.filter.filter_items(apps, power(), [], "fire", .Apps)
+    assert got.len() == 1
+    assert got[0].name == "Firefox"
+}
+
+test "filter_empty_query_returns_all" {
+    let apps: Vec<loon.core.models.Item> = [app("A"), app("B")]
+    let got = loon.core.filter.filter_items(apps, power(), [], "", .Apps)
+    assert got.len() == 2
+}
+
+test "filter_power_mode_prefix" {
+    let apps: Vec<loon.core.models.Item> = [app("Firefox")]
+    let got = loon.core.filter.filter_items(apps, power(), [], ">apag", .Apps)
+    assert got.len() == 1
+    assert got[0].name == "Apagar"
+}
+
+test "filter_power_empty_shows_all_power" {
+    let got = loon.core.filter.filter_items([], power(), [], ">", .Apps)
+    assert got.len() == power().len()
+}
+
+test "wallpaper_mode_filters_by_name_without_a_prefix" {
+    let wps: Vec<loon.core.models.Item> = [wallpaper("▶ reze.mp4", true), wallpaper("🖼 Asa.png", false)]
+    let got = loon.core.filter.filter_items([], [], wps, "reze", .Wallpapers { static_only: false })
+    assert got.len() == 1
+    assert got[0].name.contains("reze")
+}
+
+test "wallpaper_tabs_separate_animated_and_static_lists" {
+    let wps: Vec<loon.core.models.Item> = [wallpaper("▶ a.mp4", true), wallpaper("🖼 b.png", false)]
+    let animated = loon.core.filter.filter_items([], [], wps, "", .Wallpapers { static_only: false })
+    let static_images = loon.core.filter.filter_items([], [], wps, "", .Wallpapers { static_only: true })
+    assert animated.len() == 1
+    assert animated[0].name == "▶ a.mp4"
+    assert static_images.len() == 1
+    assert static_images[0].name == "🖼 b.png"
+}
+
+test "typing_hash_does_not_open_the_wallpaper_picker" {
+    let apps: Vec<loon.core.models.Item> = [app("Firefox"), app("Ghostty")]
+    let wps: Vec<loon.core.models.Item> = [wallpaper("▶ reze.mp4", true), wallpaper("🖼 Asa.png", false)]
+    for q in ["#", "#!", "#reze"] {
+        let got = loon.core.filter.filter_items(apps, power(), wps, q, .Apps)
+        let no_wallpapers = got.find_index({ it => it.is_wallpaper }).is_none()
+        assert no_wallpapers
+        assert got.is_empty()
+    }
+}
+
+test "power_prefix_still_opens_power_actions" {
+    let got = loon.core.filter.filter_items([], power(), [], ">", .Apps)
+    assert got.len() == power().len()
+    assert got.find_index({ it => it.is_wallpaper }).is_none()
+}
+
+test "only_disruptive_power_actions_require_a_hold" {
+    assert loon.core.filter.requires_hold("systemctl poweroff")
+    assert loon.core.filter.requires_hold("systemctl reboot")
+    assert loon.core.filter.requires_hold("systemctl suspend")
+    assert loon.core.filter.requires_hold("loginctl lock-session")
+    assert loon.core.filter.requires_hold("  systemctl poweroff  ")
+    assert !loon.core.filter.requires_hold("wallpaper-mode")
+    assert !loon.core.filter.requires_hold("firefox")
+    assert !loon.core.filter.requires_hold("")
+}
+
+test "hibernate_requires_a_hold_like_the_other_disruptive_actions" {
+    assert loon.core.filter.requires_hold("systemctl hibernate")
+}
+
+test "hold_progress_grows_and_completes_at_the_threshold" {
+    assert loon.core.filter.hold_progress(0) == 0.0
+    let half = loon.core.filter.hold_progress(loon.core.filter.HOLD_MS / 2)
+    assert half > 0.49 && half < 0.51
+    assert loon.core.filter.hold_progress(loon.core.filter.HOLD_MS) == 1.0
+    assert loon.core.filter.hold_progress(loon.core.filter.HOLD_MS * 3) == 1.0
+}
+
+test "hold_is_not_armed_below_the_threshold" {
+    assert !loon.core.filter.hold_is_armed(loon.core.filter.HOLD_MS - 1)
+    assert loon.core.filter.hold_is_armed(loon.core.filter.HOLD_MS)
+    assert loon.core.filter.hold_is_armed(loon.core.filter.HOLD_MS + 500)
+}
+
+test "move_sel_right_steps_one" {
+    assert loon.core.filter.move_selection(0, 1, 10) == 1
+    assert loon.core.filter.move_selection(9, 1, 10) == 9
+}
+
+test "move_sel_left_clamps_at_zero" {
+    assert loon.core.filter.move_selection(0, -1, 10) == 0
+    assert loon.core.filter.move_selection(1, -1, 10) == 0
+}
+
+test "move_sel_down_steps_rows" {
+    assert loon.core.filter.move_sel_rowwise(0, 5, 20) == 5
+    assert loon.core.filter.move_sel_rowwise(18, 5, 20) == 19
+}
+
+test "move_sel_empty_returns_neg1" {
+    assert loon.core.filter.move_selection(0, 1, 0) == -1
+}
+
+test "move_sel_from_invalid_anchors_to_zero" {
+    assert loon.core.filter.move_selection(-1, 1, 10) == 0
+    assert loon.core.filter.move_selection(-1, -1, 10) == 0
+}
+
+test "normalize_sel_resets_out_of_range" {
+    assert loon.core.filter.normalize_selection(5, 3) == 0
+    assert loon.core.filter.normalize_selection(-2, 3) == 0
+    assert loon.core.filter.normalize_selection(2, 3) == 2
+    assert loon.core.filter.normalize_selection(0, 0) == -1
+}
+
+test "char_and_backspace_edit_text" {
+    assert loon.core.filter.apply_char("gh", 'o') == "gho"
+    assert loon.core.filter.apply_backspace("gho") == "gh"
+    assert loon.core.filter.apply_backspace("") == ""
+    // No corta un carácter UTF-8 por la mitad.
+    assert loon.core.filter.apply_backspace("ghñ") == "gh"
+    assert loon.core.filter.apply_char("gh", 'ñ') == "ghñ"
+}
+
+test "wallpaper_carousel_wraps_in_both_directions" {
+    assert loon.core.filter.move_selection_wrap(0, -1, 5) == 4
+    assert loon.core.filter.move_selection_wrap(4, 1, 5) == 0
+    assert loon.core.filter.move_selection_wrap(2, 1, 5) == 3
+    assert loon.core.filter.move_selection_wrap(0, 1, 0) == -1
+}
+
+test "apps_grid_right_stays_on_same_row" {
+    let pos: Vec<(i32, i32)> = []
+    for i in 0..8u64 {
+        let r: i32 = (i % 4u64).to_i32()
+        let c: i32 = (i / 4u64).to_i32()
+        pos.push((r, c))
+    }
+    assert loon.core.filter.move_sel_grid(0, 1, 0, pos) == 1
+    assert loon.core.filter.move_sel_grid(0, 0, 1, pos) == 4
+    assert loon.core.filter.move_sel_grid(3, 1, 0, pos) == 3
+    assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
+}
