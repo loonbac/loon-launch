@@ -1,0 +1,82 @@
+/// T1 spike: minimal Blood launcher shell for loon-launch.
+/// Opens a Wayland layer-shell Overlay floating panel with exclusive keyboard
+/// focus, lists a few sample entries, navigates with Up/Down and quits on Escape.
+namespace loon_launch
+
+pub const WIDTH: f32 = 420.0
+pub const HEIGHT: f32 = 260.0
+
+const ITEMS: [str; 5] = [
+    "Terminal",
+    "Files",
+    "Browser",
+    "Editor",
+    "Settings",
+]
+
+@derive(Copy, Eq)
+pub enum Msg { Up, Down, Quit }
+
+@derive(Copy)
+pub struct State {
+    selected: u64 = 0u64
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let normal = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.xy(10.0, 6.0) })
+    let active = v.style(ui.Style { color: .Some(t.text), bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Up)
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Down)
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        v.text("title", "loon-launch", title)
+        v.col("items", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..ITEMS.len() {
+                let st = if i == s.selected { active } else { normal }
+                v.row_ix(i, ui.Box { style: st }) { mut v =>
+                    v.label(ITEMS[i])
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Up => {
+            if s.selected > 0u64 { s.selected -= 1u64 }
+        }
+        .Down => {
+            if s.selected + 1u64 < ITEMS.len() { s.selected += 1u64 }
+        }
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost } {
+    let sh = ui.Window.open_layer(
+        WIDTH,
+        HEIGHT,
+        "loon-launch",
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating },
+        ui.WaylandOptions {
+            layer: .Some(.Overlay)
+            keyboard: .Exclusive
+        },
+    )
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
+    let state = State {}
+    sh.run_with(mut scene, mut state, 16u64, draw, on)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { provide { ui.WaylandHost } { open_panel() } }
+}
