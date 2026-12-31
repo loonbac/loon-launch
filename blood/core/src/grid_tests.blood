@@ -1,5 +1,9 @@
 namespace loon.core.grid_tests
 
+priv fn app(name: str) -> loon.core.models.Item {
+    loon.core.models.Item.app(name, "true", "x")
+}
+
 test "layout_constants_mirror_rust_layout" {
     assert loon.core.grid.COLS == 3u64
     assert loon.core.grid.ROWS == 5u64
@@ -35,6 +39,108 @@ test "section_rows_matches_ceil_div_by_rows" {
     assert loon.core.grid.section_rows(5u64) == 1
     assert loon.core.grid.section_rows(6u64) == 2
     assert loon.core.grid.section_rows(11u64) == 3
+}
+
+test "positions_fill_column_major_and_skip_headers" {
+    let items: Vec<loon.core.models.Item> = [
+        app("A"),
+        app("B"),
+        app("C"),
+        app("D"),
+        app("E"),
+        app("F"),
+    ]
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 6u64
+    let (r0, c0) = pos[0]
+    assert r0 == 0 && c0 == 0
+    let (r4, c4) = pos[4]
+    assert r4 == 4 && c4 == 0
+    let (r5, c5) = pos[5]
+    assert r5 == 0 && c5 == 1
+
+    let with_headers: Vec<loon.core.models.Item> = [
+        loon.core.models.Item.header("Aplicaciones"),
+        app("A"),
+        loon.core.models.Item.header("Poder"),
+        app("B"),
+    ]
+    let pos2 = loon.core.grid.positions_for(with_headers)
+    assert pos2.len() == 2u64
+    let (hr0, hc0) = pos2[0]
+    assert hr0 == 0 && hc0 == 0
+    let (hr1, hc1) = pos2[1]
+    assert hr1 == 1 && hc1 == 0
+}
+
+test "positions_empty_list_has_no_cells" {
+    let items: Vec<loon.core.models.Item> = []
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 0u64
+    assert loon.core.filter.move_sel_grid(0, 1, 0, pos) == -1
+    assert loon.core.filter.move_sel_grid(0, 0, 1, pos) == -1
+}
+
+test "grid_2d_navigates_same_row_without_wrap" {
+    let items: Vec<loon.core.models.Item> = [
+        app("A"),
+        app("B"),
+        app("C"),
+        app("D"),
+        app("E"),
+        app("F"),
+        app("G"),
+    ]
+    let pos = loon.core.grid.positions_for(items)
+    // 7 items: col0 filas 0..4 (0-4), col1 filas 0..1 (5,6).
+    // Misma fila Left/Right.
+    assert loon.core.filter.move_sel_grid(1, 0, 1, pos) == 6
+    assert loon.core.filter.move_sel_grid(6, 0, -1, pos) == 1
+    // Borde de columna/fila: sin wrap, se queda.
+    assert loon.core.filter.move_sel_grid(0, 0, -1, pos) == 0
+    assert loon.core.filter.move_sel_grid(6, 0, 1, pos) == 6
+    assert loon.core.filter.move_sel_grid(2, 0, 1, pos) == 2
+    assert loon.core.filter.move_sel_grid(4, 1, 0, pos) == 4
+    assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
+    // Última fila parcial de la columna 1.
+    assert loon.core.filter.move_sel_grid(5, 1, 0, pos) == 6
+    assert loon.core.filter.move_sel_grid(6, -1, 0, pos) == 5
+}
+
+test "grid_single_item_stays_selected_on_all_arrows" {
+    let items: Vec<loon.core.models.Item> = [app("Solo")]
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 1u64
+    assert loon.core.filter.move_sel_grid(0, 1, 0, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, 0, 1, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, 0, -1, pos) == 0
+}
+
+test "filter_shrink_normalizes_selection_and_rebuilds_positions" {
+    let apps: Vec<loon.core.models.Item> = [
+        app("Alfa"),
+        app("Beta"),
+        app("Gamma"),
+        app("Delta"),
+        app("Epsilon"),
+        app("Zeta"),
+        app("Eta"),
+    ]
+    let full = loon.core.filter.filter_items(apps, [], [], "", .Apps)
+    assert full.len() == 7u64
+    let pos = loon.core.grid.positions_for(full)
+    assert loon.core.filter.move_sel_grid(6, 0, -1, pos) == 1
+
+    // Filtro que recorta a 1: la selección 6 queda fuera de rango -> 0.
+    let narrowed = loon.core.filter.filter_items(apps, [], [], "Alfa", .Apps)
+    assert narrowed.len() == 1u64
+    let sel = loon.core.filter.normalize_selection(6, narrowed.len())
+    assert sel == 0
+    let npos = loon.core.grid.positions_for(narrowed)
+    assert npos.len() == 1u64
+    assert loon.core.filter.move_sel_grid(sel, 1, 0, npos) == 0
+    assert loon.core.filter.move_sel_grid(sel, 0, 1, npos) == 0
 }
 
 test "visible_offset_keeps_selected_column_in_three_columns" {

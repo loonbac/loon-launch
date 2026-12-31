@@ -91,13 +91,16 @@ pub fn Screen.set_query(mut s: Screen, query: str) {
     s.repopulate()
 }
 
-/// Mueve la selección: en modo fondos usa el carrusel con wrap (keys.rs),
-/// en apps la regla con clamp de `move_selection`.
-pub fn Screen.move_by(mut s: Screen, delta: i32) {
+/// Mueve la selección con las 4 flechas: en modo fondos el carrusel con wrap
+/// lineal `±1` (keys.rs), en apps la navegación 2D `move_sel_grid` con las
+/// posiciones (fila, col) del grid 3x5 column-major y sin wrap.
+pub fn Screen.move_dir(mut s: Screen, drow: i32, dcol: i32) {
     if s.wallpaper_mode {
+        let delta = if drow != 0 { drow } else { dcol }
         s.selected = loon.core.filter.move_selection_wrap(s.selected, delta, s.shown.len())
     } else {
-        s.selected = loon.core.filter.move_selection(s.selected, delta, s.shown.len())
+        let positions = loon.core.grid.positions_for(s.shown)
+        s.selected = loon.core.filter.move_sel_grid(s.selected, drow, dcol, positions)
     }
 }
 

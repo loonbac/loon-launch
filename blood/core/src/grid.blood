@@ -23,6 +23,23 @@ pub fn cell_position(index: u64) -> (i32, i32) {
     ((index / ROWS).to_i32(), (index % ROWS).to_i32())
 }
 
+/// Construye `positions[i] = (row, col)` de las celdas seleccionables de la lista
+/// visible en el grid 3x5 column-major, omitiendo headers (espejo de
+/// `src/ui/grid.rs:154-183`).
+pub fn positions_for(items: [loon.core.models.Item]) -> Vec<(i32, i32)> {
+    let positions: Vec<(i32, i32)> = []
+    let selectable: u64 = 0u64
+    for item in items {
+        if item.is_header {
+            continue
+        }
+        let (col, row) = cell_position(selectable)
+        positions.push((row, col))
+        selectable += 1u64
+    }
+    positions
+}
+
 pub fn section_rows(items: u64) -> i32 {
     ((items + ROWS - 1u64) / ROWS).to_i32()
 }

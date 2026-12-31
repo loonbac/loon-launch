@@ -225,9 +225,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
     v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+    v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+    v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
     if s.screen.wallpaper_mode {
-        v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
-        v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
         v.key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
         v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
     }
@@ -272,9 +272,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
                 v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
                 v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
+                // `on_key` del campo va antes que las teclas propias del field:
+                // en apps Left/Right mueven la selección, nunca el caret (keys.rs
+                // con Propagation::Stop), y en fondos mueven el carrusel.
+                v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
+                v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
                 if s.screen.wallpaper_mode {
-                    v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
-                    v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
                     v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
                     v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
                 }
@@ -391,22 +394,22 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .Up => {
             s.hold = .Idle
-            s.screen.move_by(-1)
+            s.screen.move_dir(-1, 0)
             sync_grid_offset(mut s)
         }
         .Down => {
             s.hold = .Idle
-            s.screen.move_by(1)
+            s.screen.move_dir(1, 0)
             sync_grid_offset(mut s)
         }
         .Left => {
             s.hold = .Idle
-            s.screen.move_by(-1)
+            s.screen.move_dir(0, -1)
             sync_grid_offset(mut s)
         }
         .Right => {
             s.hold = .Idle
-            s.screen.move_by(1)
+            s.screen.move_dir(0, 1)
             sync_grid_offset(mut s)
         }
         .ToggleWallpaperKind => {
