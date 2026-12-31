@@ -1,0 +1,106 @@
+//! Estado puro de la UI del launcher: búsqueda, lista filtrada, selección y
+//! hold-to-confirm. Toda la lógica de filtrado/navegación/umbral vive en
+//! `loon_core`; aquí solo se mantiene el estado de pantalla y se delega.
+namespace loon_launch.state
+
+pub struct Screen {
+    pub query: str = ""
+    pub all_apps: Vec<loon.core.models.Item> = []
+    pub power: Vec<loon.core.models.Item> = []
+    pub shown: Vec<loon.core.models.Item> = []
+    pub selected: i32 = -1
+}
+
+/// Recalcula la lista visible desde `all_apps`/`power`/`query` (modo Apps) y
+/// normaliza la selección como `GridRefs::repopulate` de Rust.
+pub fn Screen.repopulate(mut s: Screen) {
+    let wallpapers: Vec<loon.core.models.Item> = []
+    s.shown = loon.core.filter.filter_items(
+        s.all_apps,
+        s.power,
+        wallpapers,
+        s.query.clone(),
+        .Apps,
+    )
+    s.selected = loon.core.filter.normalize_selection(s.selected, s.shown.len())
+}
+
+/// Carga apps + acciones de poder y repuebla la lista.
+pub fn Screen.load(mut s: Screen, apps: Vec<loon.core.models.Item>, power: Vec<loon.core.models.Item>) {
+    s.all_apps = apps.clone()
+    s.power = power.clone()
+    s.repopulate()
+}
+
+/// Cambia el texto de búsqueda y re-filtra.
+pub fn Screen.set_query(mut s: Screen, query: str) {
+    s.query = query.clone()
+    s.repopulate()
+}
+
+/// Mueve la selección con la misma regla que `loon.core.filter.move_selection`.
+pub fn Screen.move_by(mut s: Screen, delta: i32) {
+    s.selected = loon.core.filter.move_selection(s.selected, delta, s.shown.len())
+}
+
+/// Item seleccionado actual, o `.None` si la lista está vacía o el índice
+/// quedó fuera de rango.
+pub fn Screen.selected_item(s: Screen) -> Option<loon.core.models.Item> {
+    if s.selected < 0 || s.selected.to_u64() >= s.shown.len() {
+        return .None
+    }
+    .Some(s.shown[s.selected.to_u64()].clone())
+}
+
+/// Estado explícito de la pulsación sostenida de Enter sobre una acción que
+/// exige hold (`requires_hold`). `started_ns` es el reloj monotónico de inicio.
+@derive(Copy, Eq)
+pub enum HoldState {
+    Idle
+    Holding { started_ns: u64, elapsed_ms: u64 }
+}
+
+fn elapsed_ms_since(started_ns: u64, now_ns: u64) -> u64 {
+    if now_ns > started_ns {
+        (now_ns - started_ns) / 1_000_000u64
+    } else {
+        0u64
+    }
+}
+
+pub fn hold_begin(now_ns: u64) -> HoldState {
+    HoldState.Holding { started_ns: now_ns, elapsed_ms: 0u64 }
+}
+
+pub fn hold_advance(h: HoldState, now_ns: u64) -> HoldState {
+    match h {
+        .Idle => .Idle
+        .Holding { started_ns, .. } => .Holding {
+            started_ns: started_ns
+            elapsed_ms: elapsed_ms_since(started_ns, now_ns)
+        }
+    }
+}
+
+pub fn hold_release_armed(h: HoldState, now_ns: u64) -> bool {
+    match h {
+        .Idle => false
+        .Holding { started_ns, .. } => {
+            loon.core.filter.hold_is_armed(elapsed_ms_since(started_ns, now_ns))
+        }
+    }
+}
+
+pub fn hold_progress(h: HoldState) -> f64 {
+    match h {
+        .Idle => 0.0
+        .Holding { elapsed_ms, .. } => loon.core.filter.hold_progress(elapsed_ms)
+    }
+}
+
+pub fn hold_is_active(h: HoldState) -> bool {
+    match h {
+        .Idle => false
+        .Holding { .. } => true
+    }
+}

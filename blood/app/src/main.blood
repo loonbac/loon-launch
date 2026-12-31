@@ -1,76 +1,231 @@
-/// T1 spike: minimal Blood launcher shell for loon-launch.
-/// Opens a Wayland layer-shell Overlay floating panel with exclusive keyboard
-/// focus, lists a few sample entries, navigates with Up/Down and quits on Escape.
+/// Launcher Blood de loon-launch (T3): estado real de búsqueda/lista sobre
+/// `loon_core`, campo de texto de `pkg/ui`, navegación y acciones de poder con
+/// hold-to-confirm, y tema con acento de `~/.config/mpvpaper/accent.txt`.
+/// Referencias de comportamiento Rust: `src/ui/mod.rs`, `src/ui/keys.rs`,
+/// `src/ui/palette.rs`, `src/ui/grid.rs` y `src/main.rs`.
 namespace loon_launch
 
 pub const WIDTH: f32 = 420.0
-pub const HEIGHT: f32 = 260.0
+pub const HEIGHT: f32 = 360.0
 
-const SAMPLE_ITEMS: [str; 5] = [
-    "Terminal",
-    "Files",
-    "Browser",
-    "Editor",
-    "Settings",
-]
-
-@derive(Copy, Eq)
-pub enum Msg { Up, Down, Quit }
-
-pub struct State {
-    selected: u64 = 0u64,
-    names: Vec<str> = [],
+@derive(Eq, Show)
+pub enum Msg {
+    QueryChanged(str)
+    Up
+    Down
+    Submit
+    EnterReleased
+    HoldTick
+    Quit
 }
 
-fn load_names() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let out: Vec<str> = []
-    for it in loon.core.apps.load_apps() {
-        out.push(it.name.clone())
+struct State {
+    screen: loon_launch.state.Screen
+    hold: loon_launch.state.HoldState
+    theme: ui.Theme
+}
+
+fn new_state() -> State needs { std.sys.Env, std.sys.Fs } {
+    let screen = loon_launch.state.Screen {}
+    loon_launch.state.Screen.load(
+        mut screen,
+        loon.core.apps.load_apps(),
+        loon.core.apps.power_actions(loon.core.power.host_can_hibernate()),
+    )
+    State {
+        screen: move screen
+        hold: loon_launch.state.HoldState.Idle
+        theme: loon_launch.palette.load_theme()
     }
-    if out.is_empty() {
-        for s in SAMPLE_ITEMS {
-            out.push(s.clone())
+}
+
+/// Único punto de salida al sistema: apps con `exec` del core, poder con el
+/// argv de `PowerAction`; `wallpaper-mode` queda inerte hasta T4.
+fn launch_item(item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Process, std.sys.Env } {
+    let kind = loon_launch.launch.plan_item(.Some(item.clone()))
+    match kind {
+        .App { exec } => {
+            let _ = loon_launch.launch.spawn_exec(exec)
+            cmds.quit()
+        }
+        .Power { argv } => {
+            let _ = loon_launch.launch.spawn_argv(argv)
+            cmds.quit()
+        }
+        .WallpaperMode => ()
+        .None => cmds.quit()
+    }
+    move cmds
+}
+
+/// Respuesta a KeyUp del campo: solo Enter soltado decide el hold.
+fn field_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    if e.kind is .KeyUp { key } {
+        if key is .Enter {
+            return .Send(.EnterReleased)
         }
     }
-    out
+    .Pass
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
-    let title = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
-    let normal = v.style(ui.Style { color: .Some(t.muted), pad: ui.Insets.xy(10.0, 6.0) })
-    let active = v.style(ui.Style { color: .Some(t.text), bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) })
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
-    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Up)
-    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Down)
+    let bg = s.theme.bg
+    let surface = s.theme.surface
+    let border = s.theme.border
+    let text = s.theme.text
+    let muted = s.theme.muted
+    let accent = s.theme.accent
+
+    let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(16.0) })
+    let title = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(text)
+    })
+    let search = v.style(ui.Style {
+        bg: .Some(surface)
+        color: .Some(text)
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(border)
+        caret_ink: .Some(accent)
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    let normal = v.style(ui.Style {
+        color: .Some(muted)
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let active = v.style(ui.Style {
+        bg: .Some(accent)
+        color: .Some(bg)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let normal_label = v.style(ui.Style {
+        color: .Some(muted)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let active_label = v.style(ui.Style {
+        color: .Some(bg)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let empty_style = v.style(ui.Style { color: .Some(muted) })
+    let bar_style = v.style(ui.Style { bg: .Some(text), radius: 2.0 })
+
+    // Fallback a nivel ventana (si el campo no tuviera foco).
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+
     v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
         v.text("title", "loon-launch", title)
-        v.col("items", ui.Box { gap: 4.0 }) { mut v =>
-            for i in 0..s.names.len() {
-                let st = if i == s.selected { active } else { normal }
-                v.row_ix(i, ui.Box { style: st }) { mut v =>
-                    v.label(s.names[i].clone())
+        // Widget de texto de pkg/ui (TextField con caret/selección/undo);
+        // no se reinventa editor. El prefijo `>` filtra acciones de poder.
+        v.field(
+            "search",
+            "Buscar app…  ('>' = poder)",
+            s.screen.query.clone(),
+            ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 36.0 }
+                style: search
+                font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR))
+            },
+            |move text| .QueryChanged(move text),
+        )
+        // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
+        v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
+        v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+        v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
+
+        if s.screen.shown.is_empty() {
+            v.text("empty", "Sin resultados", empty_style)
+        } else {
+            let progress = loon_launch.state.hold_progress(s.hold)
+            v.col("items", ui.Box { gap: 4.0 }) { mut v =>
+                for i in 0..s.screen.shown.len() {
+                    let item = s.screen.shown[i]
+                    let sel = i.to_i32() == s.screen.selected
+                    let row_style = if sel { active } else { normal }
+                    let label_style = if sel { active_label } else { normal_label }
+                    v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, style: row_style }) { mut v =>
+                        v.text("name", item.name.clone(), label_style)
+                        if sel && progress > 0.0 {
+                            let w = 372.0 * progress.to_f32()
+                            v.rect("hold", ui.Box {
+                                w: .Fixed { pt: w }
+                                h: .Fixed { pt: 3.0 }
+                                style: bar_style
+                            })
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Process, std.sys.Env } {
+    match move msg {
+        .QueryChanged(text) => {
+            s.hold = .Idle
+            s.screen.set_query(text)
+        }
         .Up => {
-            if s.selected > 0u64 { s.selected -= 1u64 }
+            s.hold = .Idle
+            s.screen.move_by(-1)
         }
         .Down => {
-            if s.selected + 1u64 < s.names.len() { s.selected += 1u64 }
+            s.hold = .Idle
+            s.screen.move_by(1)
         }
-        .Quit => cmds.quit()
+        .Submit => {
+            if loon_launch.state.hold_is_active(s.hold) {
+                return move cmds
+            }
+            let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                cmds.quit()
+                return move cmds
+            }
+            if loon.core.filter.requires_hold(item.exec) {
+                let now_ns = std.sys.Clock.now()
+                s.hold = loon_launch.state.hold_begin(now_ns)
+                cmds.after(std.time.millis(16), .HoldTick)
+                return move cmds
+            }
+            return launch_item(item, move cmds)
+        }
+        .HoldTick => {
+            if !loon_launch.state.hold_is_active(s.hold) {
+                return move cmds
+            }
+            let now_ns = std.sys.Clock.now()
+            s.hold = loon_launch.state.hold_advance(s.hold, now_ns)
+            if !loon_launch.state.hold_release_armed(s.hold, now_ns) {
+                cmds.after(std.time.millis(16), .HoldTick)
+            }
+        }
+        .EnterReleased => {
+            let armed = loon_launch.state.hold_release_armed(s.hold, std.sys.Clock.now())
+            s.hold = .Idle
+            if armed {
+                let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                    return move cmds
+                }
+                return launch_item(item, move cmds)
+            }
+        }
+        .Quit => {
+            cmds.quit()
+        }
     }
     move cmds
 }
 
-fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
+fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let sh = ui.Window.open_layer(
         WIDTH,
         HEIGHT,
@@ -85,11 +240,33 @@ fn open_panel() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sy
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
-    let state = State { names: load_names() }
-    sh.run_with(mut scene, mut state, 16u64, draw, on)
+    let state = new_state()
+    let text = ui.OutlineText { advance: 8.0 }
+
+    // Primer frame antes de mostrar: registra el control del campo.
+    let kind0 = scene.step_host_with(state, mut sh, draw)
+    let _ = sh.present(mut scene, kind0, scene.wants_frame())
+    // Enfocar el campo de búsqueda (equivalente al grab_focus de Rust).
+    scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("search") }, draw, on)
+    let kind1 = scene.step_host_with(state, mut sh, draw)
+    let _ = sh.present(mut scene, kind1, scene.wants_frame())
+
+    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+    let open = true
+    while open {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        open = sh.poll_inputs_with(16u64, mut into, mut scene, mut state, text, draw, on)
+        if open {
+            let kind = scene.step_host_with(state, mut sh, draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut scene, kind, scene.wants_frame())
+            }
+        }
+    }
     0u8
 }
 
-pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     provide { ui.WindowHost } { provide { ui.WaylandHost } { open_panel() } }
 }
