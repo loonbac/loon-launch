@@ -784,8 +784,10 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
             s->rep_key = kc;
             s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
         }
-    } else if (s->rep_active && s->rep_key == kc) {
-        s->rep_active = false;
+    } else {
+        if (s->rep_active && s->rep_key == kc) s->rep_active = false;
+        wl_clip_set_serial(s, ser);
+        key_up(s, kc);
     }
 }
 static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {

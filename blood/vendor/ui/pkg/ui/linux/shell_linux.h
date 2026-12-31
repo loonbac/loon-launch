@@ -72,6 +72,8 @@
 #define EV_BLUR   12u
 #define EV_FOCUS  13u
 #define EV_MODS   14u
+#define EV_KEY_UP 18u
+_Static_assert(EV_KEY_UP == UI_EV_KEY_UP, "EV_KEY_UP must match UI_EV_KEY_UP");
 
 // HostEvent.mods, as the Mac host sends them.
 #define MOD_PRIMARY 1u
@@ -320,6 +322,7 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
 UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
 UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
+UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
 UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 #if UI_LINUX_HAS_TEXT_INPUT

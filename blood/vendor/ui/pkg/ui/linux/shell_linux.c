@@ -868,6 +868,20 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
     key_down_repeat(s, key, false);
 }
 
+// Release counterpart of key_down: emits EV_KEY_UP with the same named key
+// code table (Return and KP_Enter share 13) or lowercase unshifted scalar.
+UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
+    if (!s->xkb_st) return;
+    xkb_keysym_t sym = linux_chord_sym(s->xkb_st, key, xkb_state_key_get_one_sym(s->xkb_st, key));
+    int32_t named = named_key_code(sym);
+    if (named == 0) {
+        uint32_t ch = xkb_keysym_to_utf32(sym);
+        if (ch >= 'A' && ch <= 'Z') ch += 32u;
+        if (linux_is_chord_scalar(ch)) named = (int32_t)ch;
+    }
+    push(s, (HostEvent){ .kind = EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = named, .t_ns = mono_ns() });
+}
+
 #ifdef UI_LINUX_SHELL_UNITY
 #include "wayland_linux.c"
 #include "x11_linux.c"

@@ -1528,6 +1528,11 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             x11_repeat_record_release(
                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
+            if (!s->no_key && s->xkb_st) {
+                uint32_t eff_group = x11_effective_group(kr->state, s->x11_has_xkb, s->x11_mod_mode_switch);
+                xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kr->state), 0, 0, 0, 0, eff_group);
+                key_up(s, kr->detail);
+            }
         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
             s->x11_has_rel = false;
             compose_reset(s);
