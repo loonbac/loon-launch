@@ -24,6 +24,13 @@
 - [x] T3.1a (S3): paridad visual de la pantalla principal — tamaño/posición de `layout.rs`, estilos y paleta de `styles.rs`/`palette.rs`, campo de búsqueda estilado y grid de apps con iconos espejo de `grid.rs`.
 - [ ] T3.1b (S3): banner/headers y carrusel de wallpapers espejo de `banner.rs`/`headers.rs`/`carousel.rs`.
 - [ ] T3.2 (S3,S4): auditoría completa `src/ui/*` vs Blood y paridad total de interacción (Left/Right en grid, wrap en wallpaper, mouse/wheel, hold visual, KP_Enter, scroll) + resto visual de T3.1b.
+- [ ] T3.2a (S4): navegación 2D en apps — Left/Right/Up/Down con `move_sel_grid` y posiciones (fila,col) del grid 3x5, sin wrap; Left/Right no mueven el caret del campo.
+- [ ] T3.2b (S4): mouse en apps — hover, click selecciona+ejecuta, rueda desplaza; foco del campo correcto.
+- [ ] T3.2c (S3,S4): hold exacto — barra overlay sobre la tarjeta, KP_Enter, cancelación solo al teclear imprimibles.
+- [ ] T3.2d (S4): foco/blur real — teclado OnDemand para que niri quite el foco, foco inicial en grid en modo fondos, hide-on-blur verificado.
+- [ ] T3.2e (S3,S4): banner/headers por acento + acento vivo + refresco de listas al presentar (sustituye la parte banner de T3.1b).
+- [ ] T3.2f (S3,S4): carrusel de wallpapers + ciclo de ventana (tamaño 1400x590 clamp, título, transparencia, transición, centrado niri) (sustituye la parte carrusel de T3.1b).
+- [ ] T3.2g (S3,S4): estilos/tipografía/ellipsis/headers de sección/scroll/animaciones restantes.
 
 ## Log
 
@@ -53,3 +60,4 @@
 
 - L22 (padre, verificación T3.1a): gate corrido por el padre en verde (check + 79 tests + build 2.66 MB). Frontera de slice: commit aparte solo para `blood/vendor/image` (third-party). Pendiente probe gráfico en nixos-pc con el usuario para comparar contra el diseño Rust; aproximaciones de pkg/ui anotadas en L21.
 - L23 (probe 2 en nixos-pc + lectura padre de keys.rs): la ventana T3.1a se vio y funciona, pero el dueño confirma que faltan cosas y que solo responden ↑/↓. Causa verificada: `src/ui/keys.rs:74-94` tambien maneja Left/Right (`move_sel_grid` por columna; wrap en wallpaper) y el port Blood solo cableo Up/Down. El daemon del probe se detuvo. Antes de seguir portando: auditoria completa del Rust (T3.2).
+- L24 (padre, auditoría T3.2 del explorer): 18 gaps entre Rust y Blood. Rompen uso diario: #1 navegación 2D (solo +/-1 lineal; Left/Right sin registrar en apps), #4 mouse inexistente, #9 hide-on-blur probablemente roto (`keyboard: .Exclusive` vs `OnDemand` de overlay.rs:36-60), #10 ventana wallpaper fija 550x372 sin resize/transición/centrado, #14 carrusel inexistente (lista de texto). Se nota: #2 posiciones/headers de sección, #3 repoblado/foco wallpaper, #5 caret/backspace del TextField, #6 sin KP_Enter, #7 barra de hold en flujo (no overlay) y cancelación de más, #8 sin fade de salida, #11 banner plano sin imagen, #12 tipografía/ellipsis/transiciones, #13 grid sin headers ni ellipsis real, #15 scroll por paginación de columna, #16 sin refresco al presentar, #17 acento sin monitor, #18 sin animaciones. Unidades T3.2a-g creadas en ese orden.
