@@ -69,6 +69,49 @@ jobs:
       - name: Paquete Fedora (.rpm)
         run: ./scripts/package.sh rpm
 
+      # ── Blood (T6b) — ADITIVO ────────────────────────────────────────────
+      # No cambia ningún paso/artefacto Rust anterior: instala la toolchain
+      # Blood 0.0.28 (mismo tarball/hash que PORT y nix/blood-package.nix),
+      # empaqueta el tarball Blood y el upload existente ya sube dist/*.tar.gz.
+      - name: Instalar toolchain Blood 0.0.28
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # clang >= 19 (Ubuntu 24.04 trae 18, sin #embed C23): igual que PORT
+          # ci-blood.yml; reintentos por caídas transitorias de apt.llvm.org.
+          ok=""
+          for i in 1 2 3; do
+            if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/llvm.gpg; then ok=1; break; fi
+            sleep 5
+          done
+          [ -n "$ok" ]
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-20 lld-20 patchelf ca-certificates curl \
+            libgraphite2-3 libvulkan1 libwayland-client0 libxkbcommon0 \
+            libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 \
+            libffi8 libxau6 libxdmcp6 libglib2.0-0t64 libexpat1 zlib1g \
+            libbz2-1.0 libpng16-16t64 libbrotli1 libpcre2-8-0
+          sudo ln -sf "$(command -v clang-20)" /usr/local/bin/clang
+          sudo ln -sf "$(command -v ld.lld-20)" /usr/local/bin/ld.lld
+          mkdir -p "$HOME/.blood/toolchains/v0.0.28"
+          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/blood-0.0.28.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz
+          expected="$(printf '%s' 'ZyL0jsBAcBdZXAU5aCB3EyOFYHcQ8WV+N2aISmSDNls=' | base64 -d | od -An -tx1 | tr -d ' \n')"
+          actual="$(sha256sum /tmp/blood-0.0.28.tar.gz | cut -d' ' -f1)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::sha256 de Blood no coincide: $actual != $expected"
+            exit 1
+          fi
+          tar -xzf /tmp/blood-0.0.28.tar.gz -C "$HOME/.blood/toolchains/v0.0.28"
+          chmod +x "$HOME/.blood/toolchains/v0.0.28/blood" "$HOME/.blood/toolchains/v0.0.28/blood-dev"
+
+      - name: Paquete tarball portable Blood
+        env:
+          BLOOD_CC: clang-20
+        run: ./scripts/package-portable-blood.sh
+
       # v6
       - name: Subir artefactos
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
