@@ -121,6 +121,9 @@ fn run_item(mut s: State, item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) 
 }
 
 /// Respuesta a KeyUp del campo: solo Enter soltado decide el hold.
+/// `pkg/ui` no tiene variante `KeyIn.KP_Enter`: el host Linux mapea
+/// `XKB_KEY_Return` y `XKB_KEY_KP_Enter` al mismo código 13
+/// (`linux/shell_linux.c:584-587`), así que `KeyUp.Enter` cubre ambos.
 fn field_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
     if e.kind is .KeyUp { key } {
         if key is .Enter {
@@ -315,6 +318,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 let total = s.screen.shown.len()
                 let offset = s.grid_offset
                 let progress = loon_launch.state.hold_progress(s.hold)
+                let bar_index = loon_launch.state.hold_bar_index(s.hold)
                 // Lista de apps: 3 columnas x 5 filas visibles (layout.rs),
                 // llenado column-major como grid.rs; el offset de columna actúa
                 // de scroll cuando hay más de 15 celdas.
@@ -332,9 +336,17 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                 if idx < total {
                                     let item = s.screen.shown[idx]
                                     let sel = idx.to_i32() == s.screen.selected
-                                    let row_style = if sel { cell_selected } else { cell_normal }
+                                    // Tarjeta con barra de hold (ticker 16 ms): fondo
+                                    // @selected como `row.holding` de styles.rs:81-82.
+                                    let holding = progress > 0.0 && idx.to_i32() == bar_index
+                                    let row_style = if sel || holding { cell_selected } else { cell_normal }
                                     let label_style = if sel { name_selected } else { name_normal }
-                                    v.col_at("cell", idx, ui.Box {
+                                    // Stack = overlay real de pkg/ui (`view.blood:709-712`:
+                                    // "children lay over each other, back to front"): el
+                                    // contenido y la barra se superponen sin alterar el
+                                    // layout de la fila (equivalente al GtkOverlay de
+                                    // `src/ui/grid.rs:543-556`).
+                                    v.stack_at("cell", idx, ui.Box {
                                         w: .Fixed { pt: 171.0 }
                                         h: .Fixed { pt: 46.0 }
                                         style: row_style
@@ -348,11 +360,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         if !item.is_header {
                                             v.on_click(.CellClick(idx.to_i32()))
                                         }
-                                        let holding = sel && progress > 0.0
-                                        let content_h = if holding { 27.0 } else { 30.0 }
+                                        // Contenido siempre de 30 pt: la barra ya no ocupa
+                                        // espacio de flujo ni empuja la fila.
                                         v.row("content", ui.Box {
                                             w: .Fill
-                                            h: .Fixed { pt: content_h }
+                                            h: .Fixed { pt: 30.0 }
                                             gap: 10.0
                                             align: .Center
                                         }) { mut v =>
@@ -377,12 +389,26 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                             }
                                         }
                                         if holding {
-                                            let w = (171.0 - 16.0) * progress.to_f32()
-                                            v.rect("hold", ui.Box {
-                                                w: .Fixed { pt: w }
-                                                h: .Fixed { pt: 3.0 }
-                                                style: bar_style
-                                            })
+                                            // Overlay alineado abajo-izquierda dentro del
+                                            // área de contenido de la celda: col Fill con
+                                            // justify End y align Start coloca el rect en
+                                            // bottom-left sin participar del layout.
+                                            let w = loon.core.grid.hold_bar_width(
+                                                loon.core.grid.hold_bar_max_width(),
+                                                progress,
+                                            )
+                                            v.col("hold-layer", ui.Box {
+                                                w: .Fill
+                                                h: .Fill
+                                                justify: .End
+                                                align: .Start
+                                            }) { mut v =>
+                                                v.rect("hold", ui.Box {
+                                                    w: .Fixed { pt: w }
+                                                    h: .Fixed { pt: 3.0 }
+                                                    style: bar_style
+                                                })
+                                            }
                                         }
                                     }
                                 }
@@ -420,47 +446,51 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } {
     match move msg {
         .QueryChanged(text) => {
-            s.hold = .Idle
+            // Cancelación exacta de keys.rs:147-155: sólo un cambio que teclea
+            // un carácter imprimible no-control cancela; Backspace/Delete (y
+            // flechas/Tab, que no tocan el texto) dejan el hold vivo.
+            if loon.core.filter.text_change_cancels_hold(s.screen.query, text) {
+                s.hold = .Idle
+            }
             s.screen.set_query(text)
             sync_grid_offset(mut s)
         }
         .Up => {
-            s.hold = .Idle
+            // Flechas no cancelan el hold (keys.rs:68-106): mueven la
+            // selección y el ticker de 16 ms mueve la barra a la seleccionada.
             s.screen.move_dir(-1, 0)
             sync_grid_offset(mut s)
         }
         .Down => {
-            s.hold = .Idle
             s.screen.move_dir(1, 0)
             sync_grid_offset(mut s)
         }
         .Left => {
-            s.hold = .Idle
             s.screen.move_dir(0, -1)
             sync_grid_offset(mut s)
         }
         .Right => {
-            s.hold = .Idle
             s.screen.move_dir(0, 1)
             sync_grid_offset(mut s)
         }
         .ToggleWallpaperKind => {
-            s.hold = .Idle
             s.screen.toggle_wallpaper_kind()
             sync_grid_offset(mut s)
         }
         .Submit => {
-            if loon_launch.state.hold_is_active(s.hold) {
-                return move cmds
-            }
             let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
                 s.hold = .Idle
                 s.visibility = loon.core.daemon.hide(s.visibility)
                 return move cmds
             }
             if loon.core.filter.requires_hold(item.exec) {
+                // keys.rs:104-110: un segundo Enter con el hold vivo no
+                // reinicia la pulsación ni el reloj.
+                if loon_launch.state.hold_is_active(s.hold) {
+                    return move cmds
+                }
                 let now_ns = std.sys.Clock.now()
-                s.hold = loon_launch.state.hold_begin(now_ns)
+                s.hold = loon_launch.state.hold_begin(now_ns, s.screen.selected)
                 cmds.after(std.time.millis(16), .HoldTick)
                 return move cmds
             }
@@ -471,7 +501,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return move cmds
             }
             let now_ns = std.sys.Clock.now()
-            s.hold = loon_launch.state.hold_advance(s.hold, now_ns)
+            // Ticker 16 ms de keys.rs:199-213: pinta sobre la selección actual
+            // y se detiene al armarse (el disparo ocurre al soltar).
+            s.hold = loon_launch.state.hold_advance(s.hold, now_ns, s.screen.selected)
             if !loon_launch.state.hold_release_armed(s.hold, now_ns) {
                 cmds.after(std.time.millis(16), .HoldTick)
             }

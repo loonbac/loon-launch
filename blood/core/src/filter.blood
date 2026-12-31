@@ -214,3 +214,56 @@ pub fn apply_backspace(text: str) -> str {
     let start = std.text.char_start_before(text, text.len())
     text[0..start].clone()
 }
+
+/// `char::is_control` de Rust: categoría Cc (C0 0x00..0x1F, DEL 0x7F y C1 0x80..0x9F).
+pub fn scalar_is_control(ch: u32) -> bool {
+    ch <= 0x1fu32 || (ch >= 0x7fu32 && ch <= 0x9fu32)
+}
+
+/// Criterio de cancelación de hold de `src/ui/keys.rs:147-155`: una tecla
+/// cancela sólo si produce un carácter Unicode imprimible no-control.
+pub fn scalar_cancels_hold(ch: u32) -> bool {
+    !scalar_is_control(ch)
+}
+
+/// Decisión de cancelación a partir del cambio de texto: True sólo cuando el
+/// cambio inserta al menos un carácter imprimible no-control (teclear); un
+/// borrado puro (Backspace/Delete/selección eliminada) no cancela.
+pub fn text_change_cancels_hold(old: str, new: str) -> bool {
+    // Prefijo común en límites de scalar UTF-8.
+    let p: u64 = 0u64
+    while p < old.len && p < new.len {
+        let a = std.text.decode_char(old, p)
+        let b = std.text.decode_char(new, p)
+        if a.c != b.c || a.len != b.len {
+            break
+        }
+        p += a.len
+    }
+    // Sufijo común sin cruzar el prefijo; aísla el tramo insertado.
+    let os: u64 = old.len
+    let ns: u64 = new.len
+    while os > p && ns > p {
+        let os2 = std.text.char_start_before(old, os)
+        let ns2 = std.text.char_start_before(new, ns)
+        let a = std.text.decode_char(old, os2)
+        let b = std.text.decode_char(new, ns2)
+        if a.c != b.c || a.len != b.len {
+            break
+        }
+        os = os2
+        ns = ns2
+    }
+    if ns <= p {
+        return false
+    }
+    let at: u64 = p
+    while at < ns {
+        let d = std.text.decode_char(new, at)
+        if scalar_cancels_hold(d.c) {
+            return true
+        }
+        at += d.len
+    }
+    false
+}

@@ -118,7 +118,11 @@ pub fn Screen.selected_item(s: Screen) -> Option<loon.core.models.Item> {
 @derive(Copy, Eq)
 pub enum HoldState {
     Idle
-    Holding { started_ns: u64, elapsed_ms: u64 }
+    /// `bar_index` es el índice seleccionado que pintó el ticker en su último
+    /// tick (16 ms), como `set_hold_progress(*sel.borrow(), ...)` de
+    /// `src/ui/keys.rs:199-213`; al armarse el ticker para y queda congelado
+    /// hasta que soltar limpia todo (`finish_hold`).
+    Holding { started_ns: u64, elapsed_ms: u64, bar_index: i32 }
 }
 
 fn elapsed_ms_since(started_ns: u64, now_ns: u64) -> u64 {
@@ -129,16 +133,17 @@ fn elapsed_ms_since(started_ns: u64, now_ns: u64) -> u64 {
     }
 }
 
-pub fn hold_begin(now_ns: u64) -> HoldState {
-    HoldState.Holding { started_ns: now_ns, elapsed_ms: 0u64 }
+pub fn hold_begin(now_ns: u64, bar_index: i32) -> HoldState {
+    HoldState.Holding { started_ns: now_ns, elapsed_ms: 0u64, bar_index: bar_index }
 }
 
-pub fn hold_advance(h: HoldState, now_ns: u64) -> HoldState {
+pub fn hold_advance(h: HoldState, now_ns: u64, bar_index: i32) -> HoldState {
     match h {
         .Idle => .Idle
         .Holding { started_ns, .. } => .Holding {
             started_ns: started_ns
             elapsed_ms: elapsed_ms_since(started_ns, now_ns)
+            bar_index: bar_index
         }
     }
 }
@@ -156,6 +161,14 @@ pub fn hold_progress(h: HoldState) -> f64 {
     match h {
         .Idle => 0.0
         .Holding { elapsed_ms, .. } => loon.core.filter.hold_progress(elapsed_ms)
+    }
+}
+
+/// Índice de la tarjeta que lleva la barra de hold (-1 si no hay hold).
+pub fn hold_bar_index(h: HoldState) -> i32 {
+    match h {
+        .Idle => -1
+        .Holding { bar_index, .. } => bar_index
     }
 }
 

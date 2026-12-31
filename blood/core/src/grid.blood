@@ -148,3 +148,32 @@ pub fn scroll_grid_offset(current: i32, delta: i32, total: u64) -> i32 {
         next
     }
 }
+
+/// Ancho útil de la celda para la barra de hold: ancho de celda menos el
+/// padding ELEMENT_PAD de cada lado (la barra vive en el área de contenido).
+pub fn hold_bar_max_width() -> f32 {
+    (cell_width() - 2 * ELEMENT_PAD).to_f32()
+}
+
+/// Ancho de la barra de hold: proporcional al progreso sobre el ancho de la
+/// celda, mínimo 1 pt si hay progreso; 0 sin progreso.
+pub fn hold_bar_width(cell_w: f32, pct: f64) -> f32 {
+    let p: f64 = if pct < 0.0 {
+        0.0
+    } else if pct > 1.0 {
+        1.0
+    } else {
+        pct
+    }
+    if p <= 0.0 || cell_w <= 0.0 || !std.f32.is_finite(cell_w) {
+        return 0.0
+    }
+    let w: f32 = (cell_w.to_f64() * p).to_f32()
+    if w < 1.0 {
+        1.0
+    } else if w > cell_w {
+        cell_w
+    } else {
+        w
+    }
+}

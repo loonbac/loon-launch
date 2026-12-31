@@ -159,3 +159,39 @@ test "apps_grid_right_stays_on_same_row" {
     assert loon.core.filter.move_sel_grid(3, 1, 0, pos) == 3
     assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
 }
+
+test "hold_cancels_only_on_printable_non_control_scalar" {
+    assert loon.core.filter.scalar_cancels_hold('a')
+    assert loon.core.filter.scalar_cancels_hold('A')
+    assert loon.core.filter.scalar_cancels_hold(' ')
+    assert loon.core.filter.scalar_cancels_hold('ñ')
+    assert loon.core.filter.scalar_cancels_hold(0x00a0u32)
+    assert !loon.core.filter.scalar_cancels_hold(0x00u32)
+    assert !loon.core.filter.scalar_cancels_hold(0x09u32)
+    assert !loon.core.filter.scalar_cancels_hold(0x0au32)
+    assert !loon.core.filter.scalar_cancels_hold(0x1fu32)
+    assert !loon.core.filter.scalar_cancels_hold(0x7fu32)
+    assert !loon.core.filter.scalar_cancels_hold(0x80u32)
+    assert !loon.core.filter.scalar_cancels_hold(0x85u32)
+    assert !loon.core.filter.scalar_cancels_hold(0x9fu32)
+    assert loon.core.filter.scalar_is_control(0x7fu32)
+    assert !loon.core.filter.scalar_is_control(0xa0u32)
+}
+
+test "typing_cancels_hold_but_backspace_and_delete_do_not" {
+    // Teclear al final, en medio o reemplazando selección: cancela.
+    assert loon.core.filter.text_change_cancels_hold("gh", "gho")
+    assert loon.core.filter.text_change_cancels_hold("gh", "gxo")
+    assert loon.core.filter.text_change_cancels_hold("ab", "ba")
+    assert loon.core.filter.text_change_cancels_hold("gh", "ghñ")
+    assert loon.core.filter.text_change_cancels_hold("", " ")
+    // Backspace/Delete (borrado puro) no cancela.
+    assert !loon.core.filter.text_change_cancels_hold("gho", "gh")
+    assert !loon.core.filter.text_change_cancels_hold("g", "")
+    assert !loon.core.filter.text_change_cancels_hold("abc", "ac")
+    assert !loon.core.filter.text_change_cancels_hold("abcdef", "abef")
+    assert !loon.core.filter.text_change_cancels_hold("ghñ", "gh")
+    // Sin cambio o sólo control: no cancela.
+    assert !loon.core.filter.text_change_cancels_hold("gh", "gh")
+    assert !loon.core.filter.text_change_cancels_hold("a", "a\t")
+}

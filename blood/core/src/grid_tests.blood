@@ -215,3 +215,13 @@ test "wheel_scroll_clamps_at_bounds_without_wrap" {
     assert loon.core.grid.wheel_step(0.0, -1.0) == -1
     assert loon.core.grid.wheel_step(0.0, 0.0) == 0
 }
+
+test "hold_bar_width_scales_with_progress_and_clamps" {
+    assert loon.core.grid.hold_bar_max_width() == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.0) == 0.0
+    assert loon.core.grid.hold_bar_width(155.0, -0.5) == 0.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.5) == 77.5
+    assert loon.core.grid.hold_bar_width(155.0, 1.0) == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 2.0) == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.001) == 1.0
+}
