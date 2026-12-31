@@ -195,3 +195,11 @@ test "typing_cancels_hold_but_backspace_and_delete_do_not" {
     assert !loon.core.filter.text_change_cancels_hold("gh", "gh")
     assert !loon.core.filter.text_change_cancels_hold("a", "a\t")
 }
+
+test "apply_text_appends_committed_utf8_chunk" {
+    assert loon.core.filter.apply_text("gh", "ola") == "ghola"
+    assert loon.core.filter.apply_text("", "ñ") == "ñ"
+    assert loon.core.filter.apply_text("abc", "") == "abc"
+    assert loon.core.filter.text_change_cancels_hold("gh", loon.core.filter.apply_text("gh", "hola"))
+    assert !loon.core.filter.text_change_cancels_hold("gh", loon.core.filter.apply_text("gh", ""))
+}

@@ -206,6 +206,14 @@ pub fn apply_char(text: str, c: u32) -> str {
     out
 }
 
+/// Agrega un bloque de texto UTF-8 (commit de `InputKind.Text`, p. ej. IME o
+/// teclas imprimibles cuando el foco está en la lista de fondos).
+pub fn apply_text(text: str, inserted: str) -> str {
+    let out = text.clone()
+    std.text.push(mut out, inserted)
+    out
+}
+
 /// Borra el último carácter (respetando límites UTF-8).
 pub fn apply_backspace(text: str) -> str {
     if text.is_empty() {

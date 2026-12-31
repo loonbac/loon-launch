@@ -292,11 +292,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
         if s.screen.wallpaper_mode {
             // Modo fondos: T3.1b porta el carrusel; hasta entonces se conserva
-            // la lista de T4 (nombre + ruta) sin romper la navegación.
-            if s.screen.shown.is_empty() {
-                v.text("empty", empty_text, empty_style)
-            } else {
-                v.col("items", ui.Box { gap: 4.0 }) { mut v =>
+            // la lista de T4 (nombre + ruta) sin romper la navegación. El
+            // contenedor `items` es siempre control enfocable (on_input): en
+            // modo fondos el foco inicial va aquí (equivalente al
+            // `grid_refs.scrolled.grab_focus()` de `src/ui/mod.rs:420-433`) y
+            // nunca queda en el campo de búsqueda.
+            v.col("items", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                if s.screen.shown.is_empty() {
+                    v.text("empty", empty_text, empty_style)
+                } else {
                     for i in 0..s.screen.shown.len() {
                         let item = s.screen.shown[i]
                         let sel = i.to_i32() == s.screen.selected
@@ -309,6 +313,27 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            // Con el foco en la lista, imprimibles/espacio/backspace editan la
+            // query (mismo efecto observable que el controlador de ventana de
+            // `src/ui/keys.rs:145-157` con el Entry sin foco); el resto (.Pass)
+            // llega a los atajos de ventana `v.key` de arriba.
+            v.on_input_masked(ui.InputMask.of(.Key).with(.Text), |move e| {
+                match e.kind {
+                    .Text { text } => .Send(.QueryChanged(
+                        loon.core.filter.apply_text(s.screen.query, text),
+                    )),
+                    .Key { key, .. } => match key {
+                        .Space => .Send(.QueryChanged(
+                            loon.core.filter.apply_char(s.screen.query, ' '),
+                        )),
+                        .Backspace => .Send(.QueryChanged(
+                            loon.core.filter.apply_backspace(s.screen.query),
+                        )),
+                        _ => .Pass
+                    }
+                    _ => .Pass
+                }
+            })
         } else {
             if s.screen.shown.is_empty() {
                 v.col("empty-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
@@ -608,7 +633,13 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             layer: .Some(.Overlay)
             // Sin anclas (centrada), zona exclusiva 0: overlay.rs.
             exclusive_zone: 0
-            keyboard: .Exclusive
+            // Teclado *on-demand* como `src/ui/overlay.rs:36-60`: el compositor
+            // entrega el foco al mostrar y lo retira al cambiar de ventana,
+            // disparando el sondeo de blur del daemon. `ui.WaylandKeyboard`
+            // (`wayland.blood:11`) mapea `.OnDemand` a keyboard=2 (línea 65) y
+            // el host Linux lo traduce a wlr-layer-shell `ON_DEMAND`
+            // (`linux/wayland_linux.c:1279-1282`); `Exclusive` nunca suelta el foco.
+            keyboard: .OnDemand
         },
     )
     if !sh.is_open() { return 2u8 }
@@ -632,6 +663,10 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     let open = true
     let applied_visible = false
     let was_focused = false
+    // Modo del último foco inicial aplicado (apps -> campo; fondos -> lista) y
+    // solicitud pendiente para aplicarlo cuando la declaración ya tenga el nodo.
+    let applied_wallpaper_mode = state.screen.wallpaper_mode
+    let pending_focus = false
     while open {
         let now = now_ms()
         // 1) Órdenes IPC pendientes (tope acotado por vuelta).
@@ -647,7 +682,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             sh.set_visible(want_visible)
             applied_visible = want_visible
             if want_visible {
-                scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("banner").child("searchbar").child("search") }, draw, on)
+                pending_focus = true
                 scene.invalidate()
             } else {
                 was_focused = false
@@ -684,6 +719,21 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || scene.wants_frame() {
             let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+        // 7) Foco inicial por modo, aplicado cuando la declaración ya incluye
+        // el nodo destino: apps -> campo de búsqueda; fondos -> lista de fondos
+        // (`src/ui/mod.rs:420-433`). Al entrar a fondos estando visible (acción
+        // `wallpaper-mode`), el foco también sale del campo.
+        if loon.core.daemon.is_visible(state.visibility)
+            && (pending_focus || state.screen.wallpaper_mode != applied_wallpaper_mode) {
+            pending_focus = false
+            applied_wallpaper_mode = state.screen.wallpaper_mode
+            let target = if state.screen.wallpaper_mode {
+                ui.key("root").child("items")
+            } else {
+                ui.key("root").child("banner").child("searchbar").child("search")
+            }
+            scene.input_with(mut state, ui.Input.Focus { id: target }, draw, on)
         }
     }
     0u8

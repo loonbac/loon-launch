@@ -185,3 +185,26 @@ test "blur_and_tick_on_hidden_are_noop" {
     assert loon.core.daemon.on_focus(.Hidden) is .Hidden
     assert loon.core.daemon.on_tick(.Hidden, 100u64) is .Hidden
 }
+
+test "on_demand_focus_enter_then_blur_hides_at_one_hundred_twenty_ms" {
+    // Secuencia real de niri con teclado OnDemand: la ventana se presenta,
+    // el compositor entrega el foco (on_focus) y al cambiar de ventana lo
+    // retira (on_blur); el timeout único oculta ~120 ms después si ya pasó
+    // la gracia SETTLE de 250 ms desde la presentación.
+    let shown = loon.core.daemon.show(.Hidden, 1000u64)
+    let focused = loon.core.daemon.on_focus(shown)
+    match focused {
+        .Shown { shown_at_ms, blur_due_ms } => {
+            assert shown_at_ms == 1000u64
+            assert blur_due_ms is .None
+        }
+        _ => assert false
+    }
+    let blurred = loon.core.daemon.on_blur(focused, 2000u64)
+    match blurred {
+        .Shown { blur_due_ms, .. } => assert blur_due_ms == .Some(2120u64)
+        _ => assert false
+    }
+    assert loon.core.daemon.is_visible(loon.core.daemon.on_tick(blurred, 2119u64))
+    assert loon.core.daemon.on_tick(blurred, 2120u64) is .Hidden
+}
