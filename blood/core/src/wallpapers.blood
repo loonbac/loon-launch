@@ -1,0 +1,460 @@
+//! Fondos de pantalla: rutas, clasificación por extensión, comandos externos
+//! y decisión de acento, más la carga del sistema de archivos.
+//! Referencia Rust: `src/wallpapers.rs` y `src/ui/palette.rs`.
+namespace loon.core.wallpapers
+
+/// Acción de acento al aplicar un fondo. Regla fijada en el Rust
+/// (`src/ui/mod.rs`): un estático fija el acento vigente (el demonio no lo
+/// mueve), uno animado libera el fijado para seguir `accent.txt`.
+@derive(Eq, Copy)
+pub enum AccentAction {
+    None
+    Pin
+    Unpin
+}
+
+/// Variantes puras bajo un `home` explícito (nunca una ruta quemada).
+pub fn videos_dir_for(home: str) -> str {
+    std.path.join(home, "Videos/Wallpapers")
+}
+
+pub fn images_dir_for(home: str) -> str {
+    std.path.join(home, "Pictures/Wallpaper")
+}
+
+pub fn custom_dir_for(home: str) -> str {
+    std.path.join(home, ".loon-launch/wallpapers")
+}
+
+pub fn cache_dir_for(home: str) -> str {
+    std.path.join(home, ".cache/loon-launch/thumbs")
+}
+
+/// Cache real del Rust: `XDG_CACHE_HOME/loon-launch/thumbs` si está definido,
+/// si no `$HOME/.cache/loon-launch/thumbs`.
+pub fn cache_dir_from(home: str, xdg_cache_home: Option<str>) -> str {
+    match xdg_cache_home {
+        .Some(v) => std.path.join(v, "loon-launch/thumbs"),
+        .None => cache_dir_for(home),
+    }
+}
+
+/// Candidatos de `share/loon-launch/headers` en el orden del Rust: XDG_DATA_HOME
+/// (o `$HOME/.local/share`), luego XDG_DATA_DIRS o las rutas clásicas.
+pub fn headers_src_dirs_from(
+    data_home: Option<str>,
+    home: Option<str>,
+    data_dirs: Option<str>,
+) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let home_v = match home {
+        .Some(h) => h.clone(),
+        .None => "/".clone(),
+    }
+    let base = match data_home {
+        .Some(v) => v.clone(),
+        .None => std.path.join(home_v.clone(), ".local/share"),
+    }
+    dirs.push(std.path.join(base, "loon-launch/headers"))
+    match data_dirs {
+        .Some(list) => {
+            for d in std.text.split(list.clone(), ":") {
+                if !d.is_empty() {
+                    dirs.push(std.path.join(d.clone(), "loon-launch/headers"))
+                }
+            }
+        }
+        .None => {
+            dirs.push("/usr/local/share/loon-launch/headers")
+            dirs.push("/usr/share/loon-launch/headers")
+        }
+    }
+    dirs
+}
+
+/// Extensiones aceptadas como fondo (en minúsculas), idénticas al Rust.
+pub fn is_wallpaper_ext(ext: str) -> bool {
+    for e in ["png", "jpg", "jpeg", "webp", "mp4", "webm", "mkv", "mov", "gif"] {
+        if ext == e {
+            return true
+        }
+    }
+    false
+}
+
+/// De las aceptadas, las que se reproducen como video (mpvpaper + ffmpeg).
+pub fn is_video_ext(ext: str) -> bool {
+    for e in ["mp4", "webm", "mkv", "mov", "gif"] {
+        if ext == e {
+            return true
+        }
+    }
+    false
+}
+
+priv fn file_name_of(path: str) -> str {
+    let name: Option<str> = try {
+        Option.Some(std.path.file_name(path.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    match name {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+}
+
+priv fn file_stem_of(path: str) -> str {
+    let name = file_name_of(path.clone())
+    if name.is_empty() {
+        return ""
+    }
+    let dot: Option<u64> = try {
+        Option.Some(std.text.rfind(name.clone(), ".")?)
+    } catch {
+        _ => Option.None
+    }
+    match dot {
+        .Some(idx) => {
+            if idx > 0u64 {
+                name[0u64..idx].clone()
+            } else {
+                name.clone()
+            }
+        }
+        .None => name.clone(),
+    }
+}
+
+/// Extensión en minúsculas sin punto, o vacío si no tiene.
+pub fn extension_of(path: str) -> str {
+    let name = file_name_of(path.clone())
+    let dot: Option<u64> = try {
+        Option.Some(std.text.rfind(name.clone(), ".")?)
+    } catch {
+        _ => Option.None
+    }
+    match dot {
+        .Some(idx) => {
+            if idx > 0u64 && idx + 1u64 <= name.len() {
+                std.text.lower(name[(idx + 1u64)..name.len()].clone())
+            } else {
+                ""
+            }
+        }
+        .None => "",
+    }
+}
+
+pub fn is_wallpaper_path(path: str) -> bool {
+    is_wallpaper_ext(extension_of(path.clone()))
+}
+
+pub fn is_video_path(path: str) -> bool {
+    is_video_ext(extension_of(path.clone()))
+}
+
+/// Escapa un argumento para el shell, igual que `shell_quote` de Rust.
+pub fn shell_quote(s: str) -> str {
+    let escaped = std.text.replace(s.clone(), "'", "'\\''")
+    std.text.concat("'", std.text.concat(escaped, "'"))
+}
+
+/// Comando que ejecuta el launcher al elegir el fondo.
+pub fn wallpaper_exec(name: str, is_video: bool) -> str {
+    let quoted = shell_quote(name.clone())
+    if is_video {
+        std.text.concat("mpvpaper-wallpaper set ", quoted)
+    } else {
+        std.text.concat("niri-backdrop set ", quoted)
+    }
+}
+
+/// Ruta cacheada de la miniatura: `<cache>/<stem>.jpg` (vacío sin stem).
+pub fn video_thumb_path(video: str, cache_dir: str) -> str {
+    let stem = file_stem_of(video.clone())
+    if stem.is_empty() {
+        return ""
+    }
+    std.path.join(cache_dir, std.text.concat(stem, ".jpg"))
+}
+
+/// argv exacto del ffmpeg de Rust (seek 1s, 1 frame, escala 640, calidad 4).
+pub fn thumb_argv(video: str, thumb: str) -> Vec<str> {
+    [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        "00:00:01",
+        "-i",
+        video.clone(),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=640:-1",
+        "-q:v",
+        "4",
+        thumb.clone(),
+    ]
+}
+
+/// Construye el Item de un fondo desde su ruta, sin tocar el sistema de archivos.
+pub fn wallpaper_item_from_path(
+    path: str,
+    is_video: bool,
+    cache_dir: str,
+) -> loon.core.models.Item {
+    let name = file_name_of(path.clone())
+    let thumb = if is_video {
+        video_thumb_path(path.clone(), cache_dir.clone())
+    } else {
+        path.clone()
+    }
+    let exec = wallpaper_exec(name.clone(), is_video)
+    loon.core.models.Item.wallpaper(name, exec, thumb)
+        .with_media(path.clone())
+        .with_animated_wallpaper(is_video)
+}
+
+priv fn sort_wallpaper_paths(paths: [str]) -> Vec<str> {
+    let sorted: Vec<str> = []
+    for p in paths {
+        if is_wallpaper_path(p.clone()) {
+            sorted.push(p.clone())
+        }
+    }
+    std.Vec.sort_by(mut sorted, { a, b =>
+        std.text.cmp(file_name_of(a.clone()), file_name_of(b.clone()))
+    })
+    sorted.clone()
+}
+
+priv fn collect_dir_items(paths: [str], is_video: bool, cache_dir: str) -> Vec<loon.core.models.Item> {
+    let out: Vec<loon.core.models.Item> = []
+    for p in sort_wallpaper_paths(paths) {
+        out.push(wallpaper_item_from_path(p.clone(), is_video, cache_dir.clone()))
+    }
+    out
+}
+
+priv fn collect_mixed_items(paths: [str], cache_dir: str) -> Vec<loon.core.models.Item> {
+    let out: Vec<loon.core.models.Item> = []
+    for p in sort_wallpaper_paths(paths) {
+        let video = is_video_path(p.clone())
+        out.push(wallpaper_item_from_path(p.clone(), video, cache_dir.clone()))
+    }
+    out
+}
+
+/// Tres secciones del selector con cabeceras del core, igual que
+/// `wallpapers()` de Rust pero desde listas de rutas ya leídas.
+pub fn wallpapers_from_paths(
+    videos: [str],
+    images: [str],
+    custom: [str],
+    cache_dir: str,
+) -> Vec<loon.core.models.Item> {
+    let items: Vec<loon.core.models.Item> = []
+    items.push(loon.core.models.Item.header("Fondo de pantalla"))
+    for it in collect_dir_items(videos, true, cache_dir.clone()) {
+        items.push(it.clone())
+    }
+    items.push(loon.core.models.Item.header("Background"))
+    for it in collect_dir_items(images, false, cache_dir.clone()) {
+        items.push(it.clone())
+    }
+    items.push(loon.core.models.Item.header("Mis fondos"))
+    for it in collect_mixed_items(custom, cache_dir.clone()) {
+        items.push(it.clone())
+    }
+    items
+}
+
+/// Lista las rutas con extensión aceptada de un directorio (orden de lectura;
+/// `wallpapers_from_paths` las ordena por nombre como el Rust).
+pub fn list_wallpaper_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries: Option<Vec<std.sys.DirEntry>> = try {
+        Option.Some(std.sys.Fs.list(dir.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(entries) = entries else { return out }
+    for entry in move entries {
+        let path = std.path.join(dir.clone(), entry.name.clone())
+        if is_wallpaper_path(path.clone()) {
+            out.push(path)
+        }
+    }
+    out
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(path.clone())?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+priv fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(path.clone())?
+        st.kind is .Dir
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+/// Purga única de la siembra vieja: borra copias idénticas a los headers
+/// instalados, sin tocar lo propio del usuario. Espejo de `purge_seeded`.
+pub fn purge_seeded(dir: str, src: str) -> u64 needs { std.sys.Fs } {
+    let removed: u64 = 0
+    let entries: Option<Vec<std.sys.DirEntry>> = try {
+        Option.Some(std.sys.Fs.list(dir.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(entries) = entries else { return 0 }
+    for entry in move entries {
+        let path = std.path.join(dir.clone(), entry.name.clone())
+        if !file_exists(path.clone()) {
+            continue
+        }
+        let candidate = std.path.join(src.clone(), entry.name.clone())
+        if !file_exists(candidate.clone()) {
+            continue
+        }
+        let a: Option<Vec<u8>> = try {
+            Option.Some(std.sys.Fs.read(path.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        let b: Option<Vec<u8>> = try {
+            Option.Some(std.sys.Fs.read(candidate.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        if a is .Some(ba) {
+            if b is .Some(bb) {
+                if std.bytes.eq(ba.view_of(), bb.view_of()) {
+                    let ok: bool = try {
+                        std.sys.Fs.remove(path.clone())?
+                        true
+                    } catch {
+                        _ => false
+                    }
+                    if ok {
+                        removed += 1
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// Efecto de arranque del selector: crea el dotdir propio y, si existe el
+/// marcador `.seeded` de la siembra vieja, purga sus copias idénticas una vez
+/// y retira el marcador. Los headers nunca se siembran (igual que el Rust
+/// actual, commit 259758d).
+pub fn ensure_user_dirs_from(
+    home: str,
+    data_home: Option<str>,
+    data_dirs: Option<str>,
+) needs { std.sys.Fs } {
+    let dir = custom_dir_for(home.clone())
+    let created: bool = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    if !created {
+        return
+    }
+    let marker = std.path.join(dir.clone(), ".seeded")
+    if !file_exists(marker.clone()) {
+        return
+    }
+    for src in headers_src_dirs_from(data_home, .Some(home.clone()), data_dirs) {
+        if dir_exists(src.clone()) {
+            let _ = purge_seeded(dir.clone(), src.clone())
+            break
+        }
+    }
+    let ok: bool = try {
+        std.sys.Fs.remove(marker.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    let _ = ok
+}
+
+/// Carga los fondos reales de un `home` inyectado (para tests y para la UI).
+pub fn load_wallpapers_from(
+    home: str,
+    xdg_cache_home: Option<str>,
+    data_home: Option<str>,
+    data_dirs: Option<str>,
+) -> Vec<loon.core.models.Item> needs { std.sys.Fs } {
+    ensure_user_dirs_from(home.clone(), data_home, data_dirs)
+    let cache = cache_dir_from(home.clone(), xdg_cache_home)
+    let videos = list_wallpaper_files(videos_dir_for(home.clone()))
+    let images = list_wallpaper_files(images_dir_for(home.clone()))
+    let custom = list_wallpaper_files(custom_dir_for(home.clone()))
+    wallpapers_from_paths(videos, images, custom, cache)
+}
+
+/// Igual que `load_wallpapers_from` con el entorno real (`HOME`/XDG).
+pub fn load_wallpapers() -> Vec<loon.core.models.Item> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    load_wallpapers_from(
+        home,
+        std.sys.Env.var("XDG_CACHE_HOME"),
+        std.sys.Env.var("XDG_DATA_HOME"),
+        std.sys.Env.var("XDG_DATA_DIRS"),
+    )
+}
+
+/// Decisión pura de acento por tipo de fondo: estático fija, animado libera.
+pub fn accent_action_for_wallpaper(animated: bool) -> AccentAction {
+    if animated {
+        .Unpin
+    } else {
+        .Pin
+    }
+}
+
+pub fn accent_action(item: loon.core.models.Item) -> AccentAction {
+    if !item.is_wallpaper {
+        return .None
+    }
+    accent_action_for_wallpaper(item.is_animated_wallpaper)
+}
+
+/// Núcleo puro del Rust: el fijado manda; sin fijar, manda el archivo.
+pub fn resolve_accent(pinned: Option<Option<u32>>, file: Option<u32>) -> Option<u32> {
+    match pinned {
+        .Some(v) => v,
+        .None => file,
+    }
+}
+
+/// Transición pura del estado de acento fijado al aplicar un fondo:
+/// `Pin` captura el acento efectivo actual; `Unpin` lo libera.
+pub fn next_pinned_accent(
+    pinned: Option<Option<u32>>,
+    action: AccentAction,
+    file: Option<u32>,
+) -> Option<Option<u32>> {
+    match action {
+        .None => pinned,
+        .Pin => .Some(resolve_accent(pinned, file)),
+        .Unpin => .None,
+    }
+}

@@ -1,0 +1,287 @@
+namespace loon.core.wallpapers_tests
+
+test "dirs_resolve_under_given_home" {
+    assert loon.core.wallpapers.videos_dir_for("/home/amigo") == "/home/amigo/Videos/Wallpapers"
+    assert loon.core.wallpapers.images_dir_for("/home/amigo") == "/home/amigo/Pictures/Wallpaper"
+    assert loon.core.wallpapers.custom_dir_for("/home/amigo") == "/home/amigo/.loon-launch/wallpapers"
+    assert loon.core.wallpapers.cache_dir_for("/home/amigo") == "/home/amigo/.cache/loon-launch/thumbs"
+    assert loon.core.wallpapers.cache_dir_from("/home/amigo", .None) == "/home/amigo/.cache/loon-launch/thumbs"
+    assert loon.core.wallpapers.cache_dir_from("/home/amigo", .Some("/tmp/xdg-cache")) == "/tmp/xdg-cache/loon-launch/thumbs"
+    // Nunca una ruta quemada a un usuario concreto.
+    assert !loon.core.wallpapers.videos_dir_for("/home/amigo").contains("loonbac")
+    assert !loon.core.wallpapers.images_dir_for("/home/amigo").contains("loonbac")
+    assert !loon.core.wallpapers.custom_dir_for("/home/amigo").contains("loonbac")
+}
+
+test "headers_src_dirs_follow_xdg_and_fallbacks" {
+    let fallback = loon.core.wallpapers.headers_src_dirs_from(.None, .Some("/home/amigo"), .None)
+    assert fallback.len() == 3
+    assert fallback[0] == "/home/amigo/.local/share/loon-launch/headers"
+    assert fallback[1] == "/usr/local/share/loon-launch/headers"
+    assert fallback[2] == "/usr/share/loon-launch/headers"
+
+    let xdg = loon.core.wallpapers.headers_src_dirs_from(
+        .Some("/tmp/dh"),
+        .Some("/home/amigo"),
+        .Some("/opt/a:/opt/b"),
+    )
+    assert xdg.len() == 3
+    assert xdg[0] == "/tmp/dh/loon-launch/headers"
+    assert xdg[1] == "/opt/a/loon-launch/headers"
+    assert xdg[2] == "/opt/b/loon-launch/headers"
+}
+
+test "wallpaper_ext_routing_matches_rust" {
+    for ext in ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mkv", "mov"] {
+        assert loon.core.wallpapers.is_wallpaper_ext(ext)
+    }
+    for ext in ["mp4", "webm", "mkv", "mov", "gif"] {
+        assert loon.core.wallpapers.is_video_ext(ext)
+    }
+    for ext in ["png", "jpg", "jpeg", "webp"] {
+        assert !loon.core.wallpapers.is_video_ext(ext)
+    }
+    for ext in ["txt", "exe", "", "desktop"] {
+        assert !loon.core.wallpapers.is_wallpaper_ext(ext)
+        assert !loon.core.wallpapers.is_video_ext(ext)
+    }
+    assert loon.core.wallpapers.is_wallpaper_path("/home/amigo/Videos/Wallpapers/REZE.MP4")
+    assert loon.core.wallpapers.is_video_path("/home/amigo/Videos/Wallpapers/REZE.MP4")
+    assert loon.core.wallpapers.is_wallpaper_path("/home/amigo/Pictures/Wallpaper/asa.PNG")
+    assert !loon.core.wallpapers.is_video_path("/home/amigo/Pictures/Wallpaper/asa.PNG")
+    assert !loon.core.wallpapers.is_wallpaper_path("/home/amigo/notas.txt")
+}
+
+test "shell_quote_and_wallpaper_commands_match_rust" {
+    assert loon.core.wallpapers.shell_quote("reze.mp4") == "'reze.mp4'"
+    assert loon.core.wallpapers.shell_quote("it's.png") == "'it'\\''s.png'"
+    assert loon.core.wallpapers.wallpaper_exec("reze.mp4", true) == "mpvpaper-wallpaper set 'reze.mp4'"
+    assert loon.core.wallpapers.wallpaper_exec("asa.png", false) == "niri-backdrop set 'asa.png'"
+    assert loon.core.wallpapers.wallpaper_exec("it's.png", false) == "niri-backdrop set 'it'\\''s.png'"
+}
+
+test "thumbnail_path_and_argv_match_rust_ffmpeg" {
+    assert loon.core.wallpapers.video_thumb_path(
+        "/home/amigo/Videos/Wallpapers/reze.mp4",
+        "/home/amigo/.cache/loon-launch/thumbs",
+    ) == "/home/amigo/.cache/loon-launch/thumbs/reze.jpg"
+    assert loon.core.wallpapers.video_thumb_path(
+        "/home/amigo/Videos/Wallpapers/foo.tar.gz",
+        "/c",
+    ) == "/c/foo.tar.jpg"
+    let argv = loon.core.wallpapers.thumb_argv("/v/reze.mp4", "/c/reze.jpg")
+    let want = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        "00:00:01",
+        "-i",
+        "/v/reze.mp4",
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=640:-1",
+        "-q:v",
+        "4",
+        "/c/reze.jpg",
+    ]
+    assert argv.len() == 13
+    for i in 0..13u64 {
+        assert argv[i] == want[i]
+    }
+}
+
+test "wallpaper_item_from_path_matches_rust_flags_and_media" {
+    let video = loon.core.wallpapers.wallpaper_item_from_path(
+        "/home/amigo/Videos/Wallpapers/reze.mp4",
+        true,
+        "/tmp/thumbs",
+    )
+    assert video.name == "reze.mp4"
+    assert video.exec == "mpvpaper-wallpaper set 'reze.mp4'"
+    assert video.icon == "/tmp/thumbs/reze.jpg"
+    assert video.media_path == "/home/amigo/Videos/Wallpapers/reze.mp4"
+    assert video.is_wallpaper && video.is_animated_wallpaper && !video.is_header
+
+    let image = loon.core.wallpapers.wallpaper_item_from_path(
+        "/home/amigo/Pictures/Wallpaper/mi'fondo.png",
+        false,
+        "/tmp/thumbs",
+    )
+    assert image.name == "mi'fondo.png"
+    assert image.exec == "niri-backdrop set 'mi'\\''fondo.png'"
+    assert image.icon == "/home/amigo/Pictures/Wallpaper/mi'fondo.png"
+    assert image.media_path == "/home/amigo/Pictures/Wallpaper/mi'fondo.png"
+    assert image.is_wallpaper && !image.is_animated_wallpaper && !image.is_header
+}
+
+test "wallpapers_from_paths_builds_three_sections_sorted_and_classified" {
+    let items = loon.core.wallpapers.wallpapers_from_paths(
+        ["/v/b.mp4", "/v/a.png", "/v/ignorado.txt"],
+        ["/i/z.jpg", "/i/a.gif"],
+        ["/m/foo.mp4", "/m/bar.png", "/m/skip.txt"],
+        "/c",
+    )
+    assert items.len() == 9
+
+    assert items[0].is_header && items[0].name == "Fondo de pantalla"
+    // collect_dir con is_video=true fuerza videos en toda la sección de videos,
+    // igual que el Rust (incluso un png en Videos/Wallpapers).
+    assert items[1].name == "a.png"
+    assert items[1].is_animated_wallpaper
+    assert items[1].icon == "/c/a.jpg"
+    assert items[1].exec == "mpvpaper-wallpaper set 'a.png'"
+    assert items[2].name == "b.mp4"
+    assert items[2].is_animated_wallpaper
+
+    assert items[3].is_header && items[3].name == "Background"
+    // La sección de imágenes fuerza estáticos aunque sea un gif.
+    assert items[4].name == "a.gif"
+    assert !items[4].is_animated_wallpaper
+    assert items[4].icon == "/i/a.gif"
+    assert items[4].exec == "niri-backdrop set 'a.gif'"
+    assert items[5].name == "z.jpg"
+    assert !items[5].is_animated_wallpaper
+
+    assert items[6].is_header && items[6].name == "Mis fondos"
+    // El dotdir propio clasifica mixto por extensión.
+    assert items[7].name == "bar.png"
+    assert !items[7].is_animated_wallpaper
+    assert items[7].exec == "niri-backdrop set 'bar.png'"
+    assert items[8].name == "foo.mp4"
+    assert items[8].is_animated_wallpaper
+    assert items[8].icon == "/c/foo.jpg"
+    assert items[8].exec == "mpvpaper-wallpaper set 'foo.mp4'"
+}
+
+test "accent_policy_static_pins_animated_unpins_and_resolve_follows_rust" {
+    assert loon.core.wallpapers.accent_action_for_wallpaper(false) == .Pin
+    assert loon.core.wallpapers.accent_action_for_wallpaper(true) == .Unpin
+
+    let static_item = loon.core.wallpapers.wallpaper_item_from_path("/i/a.png", false, "/c")
+    let animated_item = loon.core.wallpapers.wallpaper_item_from_path("/v/b.mp4", true, "/c")
+    let app_item = loon.core.models.Item.app("Firefox", "firefox", "firefox")
+    let header = loon.core.models.Item.header("Background")
+    assert loon.core.wallpapers.accent_action(static_item) == .Pin
+    assert loon.core.wallpapers.accent_action(animated_item) == .Unpin
+    assert loon.core.wallpapers.accent_action(app_item) == .None
+    assert loon.core.wallpapers.accent_action(header) == .None
+
+    let file1: Option<u32> = .Some(0x445566)
+    assert loon.core.wallpapers.resolve_accent(.None, file1) == .Some(0x445566)
+    // Aplicar un estático fija el acento vigente (no mueve el accent).
+    let pinned = loon.core.wallpapers.next_pinned_accent(.None, .Pin, file1)
+    assert pinned == .Some(.Some(0x445566))
+    // Aunque el demonio reescriba el archivo, el fijado del estático manda.
+    let file2: Option<u32> = .Some(0x999999)
+    assert loon.core.wallpapers.resolve_accent(pinned, file2) == .Some(0x445566)
+    // Un animado libera el fijado y vuelve a seguir el archivo publicado.
+    let unpinned = loon.core.wallpapers.next_pinned_accent(pinned, .Unpin, file2)
+    assert unpinned == .None
+    assert loon.core.wallpapers.resolve_accent(unpinned, file2) == .Some(0x999999)
+    // Fijar sin acento previo fija None: un estático nunca adopta el nuevo.
+    let pinned_none = loon.core.wallpapers.next_pinned_accent(.None, .Pin, .None)
+    assert pinned_none == .Some(.None)
+    assert loon.core.wallpapers.resolve_accent(pinned_none, file2) == .None
+}
+
+test "purge_removes_only_identical_seeded_copies" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("loon-core-wp-purge-")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let src = std.path.join(base.path(), "src")
+        let dir = std.path.join(base.path(), "dir")
+        std.sys.Fs.make_dir_all(src.clone())?
+        std.sys.Fs.make_dir_all(dir.clone())?
+        std.sys.write_text(std.path.join(src.clone(), "sembrada.jpg"), "paquete")?
+        std.sys.write_text(std.path.join(src.clone(), "mio.png"), "paquete")?
+        std.sys.write_text(std.path.join(dir.clone(), "sembrada.jpg"), "paquete")?
+        std.sys.write_text(std.path.join(dir.clone(), "mio.png"), "usuario")?
+        std.sys.write_text(std.path.join(dir.clone(), "solo-mia.jpg"), "usuario")?
+
+        assert loon.core.wallpapers.purge_seeded(dir.clone(), src.clone()) == 1
+        assert !std.sys.Fs.exists(std.path.join(dir.clone(), "sembrada.jpg"))?
+        assert std.sys.Fs.exists(std.path.join(dir.clone(), "mio.png"))?
+        assert std.sys.Fs.exists(std.path.join(dir.clone(), "solo-mia.jpg"))?
+        assert loon.core.wallpapers.purge_seeded(dir.clone(), src.clone()) == 0
+    }
+}
+
+test "ensure_user_dirs_creates_dir_and_migrates_seeded_marker_once" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("loon-core-wp-ensure-")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = base.path()
+        let data_home = std.path.join(home.clone(), "local/share")
+        let headers = std.path.join(data_home.clone(), "loon-launch/headers")
+        std.sys.Fs.make_dir_all(headers.clone())?
+        std.sys.write_text(std.path.join(headers.clone(), "sembrada.jpg"), "paquete")?
+
+        let custom = loon.core.wallpapers.custom_dir_for(home.clone())
+        std.sys.Fs.make_dir_all(custom.clone())?
+        std.sys.write_text(std.path.join(custom.clone(), "sembrada.jpg"), "paquete")?
+        std.sys.write_text(std.path.join(custom.clone(), "mio.png"), "usuario")?
+        std.sys.write_text(std.path.join(custom.clone(), ".seeded"), "marker")?
+
+        loon.core.wallpapers.ensure_user_dirs_from(home.clone(), .Some(data_home.clone()), .Some("/nonexistent"))
+        assert !std.sys.Fs.exists(std.path.join(custom.clone(), "sembrada.jpg"))?
+        assert std.sys.Fs.exists(std.path.join(custom.clone(), "mio.png"))?
+        assert !std.sys.Fs.exists(std.path.join(custom.clone(), ".seeded"))?
+
+        // Sin marcador ya no se purga una copia nueva (migración una sola vez).
+        std.sys.write_text(std.path.join(custom.clone(), "sembrada.jpg"), "paquete")?
+        loon.core.wallpapers.ensure_user_dirs_from(home.clone(), .Some(data_home.clone()), .Some("/nonexistent"))
+        assert std.sys.Fs.exists(std.path.join(custom.clone(), "sembrada.jpg"))?
+
+        // Home nuevo sin marcador: crea el dotdir y no siembra headers.
+        let fresh = std.path.join(home.clone(), "fresh")
+        loon.core.wallpapers.ensure_user_dirs_from(fresh.clone(), .Some(data_home.clone()), .Some("/nonexistent"))
+        let fresh_custom = loon.core.wallpapers.custom_dir_for(fresh.clone())
+        let st = std.sys.Fs.stat(fresh_custom.clone())?
+        assert st.kind is .Dir
+        assert !std.sys.Fs.exists(std.path.join(fresh_custom.clone(), ".seeded"))?
+        assert !std.sys.Fs.exists(std.path.join(fresh_custom.clone(), "sembrada.jpg"))?
+    }
+}
+
+test "load_wallpapers_from_reads_sections_and_uses_xdg_cache_for_thumbs" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("loon-core-wp-load-")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = base.path()
+
+        let vdir = loon.core.wallpapers.videos_dir_for(home.clone())
+        let idir = loon.core.wallpapers.images_dir_for(home.clone())
+        let cdir = loon.core.wallpapers.custom_dir_for(home.clone())
+        std.sys.Fs.make_dir_all(vdir.clone())?
+        std.sys.Fs.make_dir_all(idir.clone())?
+        std.sys.Fs.make_dir_all(cdir.clone())?
+        std.sys.write_text(std.path.join(vdir.clone(), "a.mp4"), "v")?
+        std.sys.write_text(std.path.join(vdir.clone(), "notas.txt"), "x")?
+        std.sys.write_text(std.path.join(idir.clone(), "b.png"), "i")?
+        std.sys.write_text(std.path.join(cdir.clone(), "c.webm"), "v")?
+        std.sys.write_text(std.path.join(cdir.clone(), "d.jpg"), "i")?
+        std.sys.write_text(std.path.join(cdir.clone(), "skip.txt"), "x")?
+
+        let cache = std.path.join(home.clone(), "xdg-cache")
+        let items = loon.core.wallpapers.load_wallpapers_from(
+            home.clone(),
+            .Some(cache.clone()),
+            .Some("/nonexistent-data-home"),
+            .Some("/nonexistent-data-dirs"),
+        )
+        assert items.len() == 7
+        assert items[0].is_header && items[0].name == "Fondo de pantalla"
+        assert items[1].name == "a.mp4"
+        assert items[1].is_animated_wallpaper
+        assert items[1].icon == std.path.join(cache.clone(), "loon-launch/thumbs/a.jpg")
+        assert items[2].is_header && items[2].name == "Background"
+        assert items[3].name == "b.png"
+        assert !items[3].is_animated_wallpaper
+        assert items[4].is_header && items[4].name == "Mis fondos"
+        assert items[5].name == "c.webm"
+        assert items[5].is_animated_wallpaper
+        assert items[6].name == "d.jpg"
+        assert !items[6].is_animated_wallpaper
+    }
+}

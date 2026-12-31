@@ -13,6 +13,9 @@ pub enum Msg {
     QueryChanged(str)
     Up
     Down
+    Left
+    Right
+    ToggleWallpaperKind
     Submit
     EnterReleased
     HoldTick
@@ -23,24 +26,34 @@ struct State {
     screen: loon_launch.state.Screen
     hold: loon_launch.state.HoldState
     theme: ui.Theme
+    /// Acento fijado por un fondo estático (mismo estado que `PINNED_ACCENT`
+    /// de `src/ui/palette.rs`): `.None` sigue al archivo; `.Some(v)` lo fija.
+    pinned_accent: Option<Option<u32>>
 }
 
-fn new_state() -> State needs { std.sys.Env, std.sys.Fs } {
+fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let screen = loon_launch.state.Screen {}
+    let wallpapers = loon.core.wallpapers.load_wallpapers()
+    loon_launch.wallpapers.spawn_missing_thumbnails(wallpapers.clone())
     loon_launch.state.Screen.load(
         mut screen,
         loon.core.apps.load_apps(),
         loon.core.apps.power_actions(loon.core.power.host_can_hibernate()),
+        wallpapers.clone(),
     )
+    let pinned: Option<Option<u32>> = .None
+    let file_accent = loon_launch.palette.load_accent()
+    let effective = loon.core.wallpapers.resolve_accent(pinned, file_accent)
     State {
         screen: move screen
         hold: loon_launch.state.HoldState.Idle
-        theme: loon_launch.palette.load_theme()
+        theme: loon_launch.palette.theme_for_accent(effective)
+        pinned_accent: pinned
     }
 }
 
 /// Único punto de salida al sistema: apps con `exec` del core, poder con el
-/// argv de `PowerAction`; `wallpaper-mode` queda inerte hasta T4.
+/// argv de `PowerAction`; `wallpaper-mode` ya se resolve en `run_item`.
 fn launch_item(item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Process, std.sys.Env } {
     let kind = loon_launch.launch.plan_item(.Some(item.clone()))
     match kind {
@@ -56,6 +69,31 @@ fn launch_item(item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
         .None => cmds.quit()
     }
     move cmds
+}
+
+/// Aplica la selección: `wallpaper-mode` entra al selector sin ejecutar nada;
+/// un fondo decide el acento como `run_selected` de Rust ANTES de lanzar el
+/// comando (estático fija el vigente, animado libera el fijado; el launcher no
+/// escribe `accent.txt`, lo publica `accent-wallpaper`); el resto ejecuta normal.
+fn run_item(mut s: State, item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let kind = loon_launch.launch.plan_item(.Some(item.clone()))
+    if kind is .WallpaperMode {
+        s.hold = .Idle
+        s.screen.enter_wallpaper_mode()
+        return move cmds
+    }
+    let action = loon.core.wallpapers.accent_action(item.clone())
+    if !(action is .None) {
+        let file_accent = loon_launch.palette.load_accent()
+        s.pinned_accent = loon.core.wallpapers.next_pinned_accent(
+            s.pinned_accent,
+            action,
+            file_accent,
+        )
+        let effective = loon.core.wallpapers.resolve_accent(s.pinned_accent, file_accent)
+        s.theme = loon_launch.palette.theme_for_accent(effective)
+    }
+    launch_item(item, move cmds)
 }
 
 /// Respuesta a KeyUp del campo: solo Enter soltado decide el hold.
@@ -117,6 +155,19 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
     v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+    if s.screen.wallpaper_mode {
+        v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+        v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
+        v.key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
+        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+    }
+
+    let placeholder = if s.screen.wallpaper_mode {
+        "Buscar fondo…  (Tab = animados/estáticos)"
+    } else {
+        "Buscar app…  ('>' = poder)"
+    }
+    let empty_text = if s.screen.wallpaper_mode { "Sin fondos" } else { "Sin resultados" }
 
     v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
         v.text("title", "loon-launch", title)
@@ -124,7 +175,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         // no se reinventa editor. El prefijo `>` filtra acciones de poder.
         v.field(
             "search",
-            "Buscar app…  ('>' = poder)",
+            placeholder,
             s.screen.query.clone(),
             ui.FieldSpec {
                 w: .Fill
@@ -139,10 +190,16 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+        if s.screen.wallpaper_mode {
+            v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
+            v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
+            v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
+            v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+        }
         v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
 
         if s.screen.shown.is_empty() {
-            v.text("empty", "Sin resultados", empty_style)
+            v.text("empty", empty_text, empty_style)
         } else {
             let progress = loon_launch.state.hold_progress(s.hold)
             v.col("items", ui.Box { gap: 4.0 }) { mut v =>
@@ -153,6 +210,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     let label_style = if sel { active_label } else { normal_label }
                     v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, style: row_style }) { mut v =>
                         v.text("name", item.name.clone(), label_style)
+                        if s.screen.wallpaper_mode {
+                            // Sin render de imagen por ruta en pkg/ui Linux: se
+                            // muestra el nombre y la ruta real del media.
+                            v.text("path", item.media_path.clone(), label_style)
+                        }
                         if sel && progress > 0.0 {
                             let w = 372.0 * progress.to_f32()
                             v.rect("hold", ui.Box {
@@ -168,7 +230,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Process, std.sys.Env } {
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } {
     match move msg {
         .QueryChanged(text) => {
             s.hold = .Idle
@@ -181,6 +243,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .Down => {
             s.hold = .Idle
             s.screen.move_by(1)
+        }
+        .Left => {
+            s.hold = .Idle
+            s.screen.move_by(-1)
+        }
+        .Right => {
+            s.hold = .Idle
+            s.screen.move_by(1)
+        }
+        .ToggleWallpaperKind => {
+            s.hold = .Idle
+            s.screen.toggle_wallpaper_kind()
         }
         .Submit => {
             if loon_launch.state.hold_is_active(s.hold) {
@@ -196,7 +270,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 cmds.after(std.time.millis(16), .HoldTick)
                 return move cmds
             }
-            return launch_item(item, move cmds)
+            return run_item(mut s, item, move cmds)
         }
         .HoldTick => {
             if !loon_launch.state.hold_is_active(s.hold) {
@@ -215,7 +289,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
                     return move cmds
                 }
-                return launch_item(item, move cmds)
+                return run_item(mut s, item, move cmds)
             }
         }
         .Quit => {

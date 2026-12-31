@@ -7,7 +7,8 @@ pub enum LaunchKind {
     App { exec: str }
     /// Acción de poder: argv directo de `PowerAction.argv` del core.
     Power { argv: Vec<str> }
-    /// `wallpaper-mode` es acción interna del launcher, no un proceso (T4).
+    /// `wallpaper-mode` es acción interna del launcher: entra al selector de
+    /// fondos, no lanza un proceso.
     WallpaperMode
     None
 }

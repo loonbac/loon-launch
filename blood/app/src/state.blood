@@ -7,28 +7,71 @@ pub struct Screen {
     pub query: str = ""
     pub all_apps: Vec<loon.core.models.Item> = []
     pub power: Vec<loon.core.models.Item> = []
+    pub wallpapers: Vec<loon.core.models.Item> = []
     pub shown: Vec<loon.core.models.Item> = []
     pub selected: i32 = -1
+    /// Modo fondos: estado explícito de la UI, nunca se deduce de la query.
+    pub wallpaper_mode: bool = false
+    /// `true` muestra estáticos (imágenes); `false` animados (videos).
+    pub wallpaper_static: bool = false
 }
 
-/// Recalcula la lista visible desde `all_apps`/`power`/`query` (modo Apps) y
-/// normaliza la selección como `GridRefs::repopulate` de Rust.
+/// Recalcula la lista visible según el modo y normaliza la selección como
+/// `GridRefs::repopulate` de Rust.
 pub fn Screen.repopulate(mut s: Screen) {
-    let wallpapers: Vec<loon.core.models.Item> = []
-    s.shown = loon.core.filter.filter_items(
-        s.all_apps,
-        s.power,
-        wallpapers,
-        s.query.clone(),
-        .Apps,
-    )
+    if s.wallpaper_mode {
+        s.shown = loon.core.filter.filter_items(
+            [],
+            [],
+            s.wallpapers,
+            s.query.clone(),
+            .Wallpapers { static_only: s.wallpaper_static },
+        )
+    } else {
+        let wallpapers: Vec<loon.core.models.Item> = []
+        s.shown = loon.core.filter.filter_items(
+            s.all_apps,
+            s.power,
+            wallpapers,
+            s.query.clone(),
+            .Apps,
+        )
+    }
     s.selected = loon.core.filter.normalize_selection(s.selected, s.shown.len())
 }
 
-/// Carga apps + acciones de poder y repuebla la lista.
-pub fn Screen.load(mut s: Screen, apps: Vec<loon.core.models.Item>, power: Vec<loon.core.models.Item>) {
+/// Carga apps + acciones de poder + fondos y repuebla la lista.
+pub fn Screen.load(
+    mut s: Screen,
+    apps: Vec<loon.core.models.Item>,
+    power: Vec<loon.core.models.Item>,
+    wallpapers: Vec<loon.core.models.Item>,
+) {
     s.all_apps = apps.clone()
     s.power = power.clone()
+    s.wallpapers = wallpapers.clone()
+    s.repopulate()
+}
+
+/// Entra al selector de fondos (acción `wallpaper-mode`): arranca en animados,
+/// limpia la query y repuebla (equivalente a abrir en modo fondos en Rust).
+pub fn Screen.enter_wallpaper_mode(mut s: Screen) {
+    s.wallpaper_mode = true
+    s.wallpaper_static = false
+    s.query = ""
+    s.selected = 0
+    s.repopulate()
+}
+
+/// Tab en modo fondos: alterna animados/estáticos, limpia query y vuelve a 0,
+/// como `keys.rs` (`set_wallpaper_mode(true, show_static)` + repopulate).
+pub fn Screen.toggle_wallpaper_kind(mut s: Screen) {
+    if !s.wallpaper_mode {
+        return
+    }
+    s.wallpaper_static = !s.wallpaper_static
+    s.query = ""
+    s.selected = 0
     s.repopulate()
 }
 
@@ -38,9 +81,14 @@ pub fn Screen.set_query(mut s: Screen, query: str) {
     s.repopulate()
 }
 
-/// Mueve la selección con la misma regla que `loon.core.filter.move_selection`.
+/// Mueve la selección: en modo fondos usa el carrusel con wrap (keys.rs),
+/// en apps la regla con clamp de `move_selection`.
 pub fn Screen.move_by(mut s: Screen, delta: i32) {
-    s.selected = loon.core.filter.move_selection(s.selected, delta, s.shown.len())
+    if s.wallpaper_mode {
+        s.selected = loon.core.filter.move_selection_wrap(s.selected, delta, s.shown.len())
+    } else {
+        s.selected = loon.core.filter.move_selection(s.selected, delta, s.shown.len())
+    }
 }
 
 /// Item seleccionado actual, o `.None` si la lista está vacía o el índice
