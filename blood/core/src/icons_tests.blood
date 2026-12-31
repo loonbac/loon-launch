@@ -1,0 +1,31 @@
+namespace loon.core.icons_tests
+
+test "icon_roots_reuse_xdg_data_dirs" {
+    let roots = loon.core.icons.icon_roots_from(.None, .Some("/home/amigo"), .Some("/opt/a:/opt/b"))
+    assert roots.len() > 0u64
+    assert roots[0] == "/home/amigo/.local/share"
+    assert roots.contains("/opt/a")
+    assert roots.contains("/opt/b")
+}
+
+test "absolute_icon_path_is_its_own_candidate" {
+    let got = loon.core.icons.icon_candidates("/usr/share/pixmaps/foo.png", ["/usr/share"])
+    assert got.len() == 1u64
+    assert got[0] == "/usr/share/pixmaps/foo.png"
+}
+
+test "theme_icon_tries_pixmaps_and_hicolor_png_like_iconsrs" {
+    let got = loon.core.icons.icon_candidates("firefox", ["/usr/share"])
+    assert got.len() > 10u64
+    assert got[0] == "/usr/share/pixmaps/firefox.png"
+    assert got[1] == "/usr/share/icons/hicolor/48x48/apps/firefox.png"
+    assert got[2] == "/usr/share/icons/hicolor/64x64/apps/firefox.png"
+    assert got[3] == "/usr/share/icons/hicolor/32x32/apps/firefox.png"
+    assert got.contains("/usr/share/icons/hicolor/128x128/apps/firefox.png")
+    assert got.contains("/usr/share/icons/hicolor/48x48/mimetypes/firefox.png")
+}
+
+test "empty_or_missing_icon_has_no_candidates" {
+    assert loon.core.icons.icon_candidates("", ["/usr/share"]).len() == 0u64
+    assert loon.core.icons.icon_candidates("firefox", []).len() == 0u64
+}

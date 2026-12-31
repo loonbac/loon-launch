@@ -1,0 +1,55 @@
+namespace loon.core.grid_tests
+
+test "layout_constants_mirror_rust_layout" {
+    assert loon.core.grid.COLS == 3u64
+    assert loon.core.grid.ROWS == 5u64
+    assert loon.core.grid.LIST_PAD == 15
+    assert loon.core.grid.LIST_SPACING == 3
+    assert loon.core.grid.ELEMENT_PAD == 8
+    assert loon.core.grid.ROW_H == 30
+    assert loon.core.grid.BANNER_H == 112
+    assert loon.core.grid.ICON_SIZE == 24
+    assert loon.core.grid.WIN_W == 550
+    assert loon.core.grid.VISIBLE_W == 537
+    assert loon.core.grid.WELL_H == 260
+    assert loon.core.grid.WIN_H == 372
+    assert loon.core.grid.cell_width() == 171
+}
+
+test "cells_fill_column_major_like_gridrs" {
+    let (c0, r0) = loon.core.grid.cell_position(0u64)
+    assert c0 == 0 && r0 == 0
+    let (c4, r4) = loon.core.grid.cell_position(4u64)
+    assert c4 == 0 && r4 == 4
+    let (c5, r5) = loon.core.grid.cell_position(5u64)
+    assert c5 == 1 && r5 == 0
+    let (c14, r14) = loon.core.grid.cell_position(14u64)
+    assert c14 == 2 && r14 == 4
+    let (c15, r15) = loon.core.grid.cell_position(15u64)
+    assert c15 == 3 && r15 == 0
+}
+
+test "section_rows_matches_ceil_div_by_rows" {
+    assert loon.core.grid.section_rows(0u64) == 0
+    assert loon.core.grid.section_rows(1u64) == 1
+    assert loon.core.grid.section_rows(5u64) == 1
+    assert loon.core.grid.section_rows(6u64) == 2
+    assert loon.core.grid.section_rows(11u64) == 3
+}
+
+test "visible_offset_keeps_selected_column_in_three_columns" {
+    assert loon.core.grid.visible_offset(0, 0, 0u64) == 0
+    assert loon.core.grid.visible_offset(0, 4, 10u64) == 0
+    assert loon.core.grid.visible_offset(0, 14, 30u64) == 0
+    // índice 15 = columna 3; con 3 columnas visibles hay que desplazar a offset 1.
+    assert loon.core.grid.visible_offset(0, 15, 30u64) == 1
+    assert loon.core.grid.visible_offset(1, 0, 30u64) == 0
+    // retroceder a la columna 0 con offset 1 deja el offset en 0.
+    assert loon.core.grid.visible_offset(1, 0, 30u64) == 0
+    // columna 2 ya es visible con offset 1: no hace falta desplazar.
+    assert loon.core.grid.visible_offset(1, 10, 30u64) == 1
+    // lista que encoge: clamp a max_offset.
+    assert loon.core.grid.visible_offset(5, 0, 5u64) == 0
+    // selección fuera de rango se ancla al último visible.
+    assert loon.core.grid.visible_offset(0, 99, 20u64) == 1
+}

@@ -55,12 +55,70 @@ pub fn load_accent() -> Option<u32> needs { std.sys.Env, std.sys.Fs } {
     normalize_accent(raw)
 }
 
-/// Tema del launcher: oscuro por defecto, con `accent` del archivo si lo hay.
-pub fn theme_for_accent(accent: Option<u32>) -> ui.Theme {
-    let dark = ui.Theme.dark()
+/// Tokens de `src/ui/palette.rs` (`Palette::default`), ahora con el acento vivo
+/// como `selected`: background `#1A1B26`, background-alt `#1A1B26E0`,
+/// foreground `#c0caf5`, selected `#7aa2f7` (o el acento), active `#9ece6a`,
+/// urgent `#f7768e`; tipografía 12 px de celda y 13 px de entrada.
+pub const BACKGROUND_RGB: u32 = 0x1A1B26u32
+pub const FOREGROUND_RGB: u32 = 0xC0CAF5u32
+pub const DEFAULT_SELECTED_RGB: u32 = 0x7AA2F7u32
+pub const ACTIVE_RGB: u32 = 0x9ECE6Au32
+pub const URGENT_RGB: u32 = 0xF7768Eu32
+pub const FONT_SIZE: f32 = 12.0
+pub const ENTRY_SIZE: f32 = 13.0
+
+pub fn selected_rgb(accent: Option<u32>) -> u32 {
     match accent {
-        .Some(rgb) => ui.Theme { accent: ui.Color.from_rgb(rgb, 1.0), ..dark }
-        .None => dark
+        .Some(rgb) => rgb,
+        .None => DEFAULT_SELECTED_RGB,
+    }
+}
+
+pub fn background_color() -> ui.Color {
+    ui.Color.from_rgb(BACKGROUND_RGB, 1.0)
+}
+
+pub fn background_alt_color() -> ui.Color {
+    // `#1A1B26E0`: el alpha 0xE0/255 del CSS de Rust.
+    ui.Color.from_rgb(BACKGROUND_RGB, 224.0 / 255.0)
+}
+
+pub fn foreground_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 1.0)
+}
+
+/// Placeholder de la entrada: `alpha(@foreground, 0.62)` de `styles.rs`.
+pub fn muted_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 0.62)
+}
+
+/// Cabeceras de sección: `alpha(@foreground, 0.72)` de `styles.rs`.
+pub fn section_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 0.72)
+}
+
+pub fn accent_color(accent: Option<u32>) -> ui.Color {
+    ui.Color.from_rgb(selected_rgb(accent), 1.0)
+}
+
+pub fn active_color() -> ui.Color {
+    ui.Color.from_rgb(ACTIVE_RGB, 1.0)
+}
+
+pub fn urgent_color() -> ui.Color {
+    ui.Color.from_rgb(URGENT_RGB, 1.0)
+}
+
+/// Tema del launcher: paleta de Rust con `selected` = acento (o defecto).
+pub fn theme_for_accent(accent: Option<u32>) -> ui.Theme {
+    ui.Theme {
+        bg: background_color()
+        surface: background_alt_color()
+        border: ui.Color.from_rgb(BACKGROUND_RGB, 0.0)
+        text: foreground_color()
+        muted: muted_color()
+        subtle: section_color()
+        accent: accent_color(accent)
     }
 }
 

@@ -1,0 +1,88 @@
+//! Resolución y decodificación de iconos para la UI, espejo de `src/icons.rs`.
+//! El nombre del tema se resuelve a un PNG de `pixmaps`/`hicolor` (regla pura
+//! en `loon.core.icons`), se decodifica con `pkg/image` a RGBA8 y se sube como
+//! textura (`Window.upload_image`) para pintarlo con `View.image`.
+namespace loon_launch.icons
+
+priv fn read_file_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out: Option<Vec<u8>> = try {
+        Option.Some(std.sys.Fs.read(path.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    out
+}
+
+/// Ruta del PNG del icono: absoluta si el `.desktop` la dio así; si es un
+/// nombre de tema se prueban `pixmaps/<icon>.png` y `hicolor/<size>/<cat>`.
+pub fn resolve_icon_path(icon: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if icon.is_empty() {
+        return .None
+    }
+    let roots = loon.core.icons.icon_roots_from(
+        std.sys.Env.var("XDG_DATA_HOME"),
+        std.sys.Env.var("HOME"),
+        std.sys.Env.var("XDG_DATA_DIRS"),
+    )
+    for path in loon.core.icons.icon_candidates(icon.clone(), roots.clone()) {
+        let ok: bool = try {
+            let st = std.sys.Fs.stat(path.clone())?
+            st.kind is .File
+        } catch {
+            _ => false
+        }
+        if ok {
+            return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+/// Decodifica un PNG y lo sube al renderer como `ImageId`; `.None` si el
+/// archivo no se puede leer/decodificar (la celda cae a texto sin romper).
+pub fn decode_icon(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
+    let .Some(data) = read_file_opt(path.clone()) else { return .None }
+    let pixels: Vec<u8> = []
+    let hdr: Option<image.Header> = try {
+        Option.Some(image.decode_into(data.view_of(), image.Caps.default(), mut pixels)?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(header) = hdr else { return .None }
+    if header.w == 0u32 || header.h == 0u32 {
+        return .None
+    }
+    let id = sh.upload_image(pixels.view_of(), header.w.to_u64(), header.h.to_u64())
+    if id.is_none() { .None } else { .Some(id) }
+}
+
+/// Carga (una vez) los iconos de apps y acciones de poder visibles en el
+/// arranque: `item.icon` -> `ImageId`. Deduplica por nombre de icono.
+pub fn load_icon_images(
+    mut sh: ui.Window,
+    apps: [loon.core.models.Item],
+    power: [loon.core.models.Item],
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    let out = Map.new<str, ui.ImageId>()
+    for item in apps {
+        load_one(mut sh, mut out, item.icon.clone())
+    }
+    for item in power {
+        load_one(mut sh, mut out, item.icon.clone())
+    }
+    out
+}
+
+priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    if icon.is_empty() {
+        return
+    }
+    if out.lookup(icon.clone()) is .Some(_) {
+        return
+    }
+    let path_opt = resolve_icon_path(icon.clone())
+    let .Some(path) = path_opt else { return }
+    let id_opt = decode_icon(mut sh, path)
+    let .Some(id) = id_opt else { return }
+    out.insert(icon.clone(), move id)
+}

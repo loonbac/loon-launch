@@ -1,0 +1,45 @@
+//! Métricas de la pantalla principal, espejo de `src/ui/layout.rs`.
+//! La geometría se expresa en puntos lógicos (el mismo número que px del Rust).
+namespace loon.core.grid
+
+pub const COLS: u64 = 3u64
+pub const ROWS: u64 = 5u64
+pub const LIST_PAD: i32 = 15
+pub const LIST_SPACING: i32 = 3
+pub const ELEMENT_PAD: i32 = 8
+pub const ROW_H: i32 = 30
+pub const BANNER_H: i32 = 112
+pub const ICON_SIZE: i32 = 24
+pub const WIN_W: i32 = 550
+pub const VISIBLE_W: i32 = 537
+pub const WELL_H: i32 = 260
+pub const WIN_H: i32 = 372
+
+pub fn cell_width() -> i32 {
+    (WIN_W - 2 * LIST_PAD - LIST_SPACING * (COLS.to_i32() - 1)) / COLS.to_i32()
+}
+
+pub fn cell_position(index: u64) -> (i32, i32) {
+    ((index / ROWS).to_i32(), (index % ROWS).to_i32())
+}
+
+pub fn section_rows(items: u64) -> i32 {
+    ((items + ROWS - 1u64) / ROWS).to_i32()
+}
+
+pub fn visible_offset(current: i32, selected: i32, total: u64) -> i32 {
+    let total_cols: i32 = if total == 0u64 { 0 } else { ((total + ROWS - 1u64) / ROWS).to_i32() }
+    let max_off: i32 = if total_cols > COLS.to_i32() { total_cols - COLS.to_i32() } else { 0 }
+    let off: i32 = if current < 0 { 0 } else if current > max_off { max_off } else { current }
+    let out: i32 = off
+    if selected >= 0 && total > 0u64 {
+        let sel: i32 = if selected.to_u64() >= total { total.to_i32() - 1 } else { selected }
+        let sel_col: i32 = sel / ROWS.to_i32()
+        if sel_col < out {
+            out = sel_col
+        } else if sel_col >= out + COLS.to_i32() {
+            out = sel_col - COLS.to_i32() + 1
+        }
+    }
+    if out < 0 { 0 } else if out > max_off { max_off } else { out }
+}

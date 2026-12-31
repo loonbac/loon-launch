@@ -5,8 +5,10 @@
 /// `src/ui/palette.rs`, `src/ui/grid.rs` y `src/main.rs`.
 namespace loon_launch
 
-pub const WIDTH: f32 = 420.0
-pub const HEIGHT: f32 = 360.0
+/// Tamaño de la pantalla principal: espejo de `src/ui/layout.rs`
+/// (`WIN_W = 550`; `WIN_H = BANNER_H 112 + WELL_H 260 = 372`).
+pub const WIDTH: f32 = 550.0
+pub const HEIGHT: f32 = 372.0
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -32,6 +34,12 @@ struct State {
     /// Visibilidad explícita del daemon (`loon.core.daemon.Visibility`).
     /// Arranca oculta y sobrevive a todos los toggles en memoria.
     visibility: loon.core.daemon.Visibility
+    /// Texturas de iconos subidas al renderer: `item.icon` -> `ImageId`
+    /// (vacío si el PNG no se pudo resolver/decodificar, la celda cae a texto).
+    icon_images: Map<str, ui.ImageId>
+    /// Columna inicial de la ventana visible de 3x5 celdas (scroll horizontal
+    /// por selección, espejo de `grid.rs` + `layout.rs`).
+    grid_offset: i32
 }
 
 fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -53,7 +61,17 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         theme: loon_launch.palette.theme_for_accent(effective)
         pinned_accent: pinned
         visibility: loon.core.daemon.initial_visibility()
+        icon_images: Map.new<str, ui.ImageId>()
+        grid_offset: 0
     }
+}
+
+fn sync_grid_offset(mut s: State) {
+    s.grid_offset = loon.core.grid.visible_offset(
+        s.grid_offset,
+        s.screen.selected,
+        s.screen.shown.len(),
+    )
 }
 
 /// Único punto de salida al sistema: apps con `exec` del core, poder con el
@@ -111,27 +129,85 @@ fn field_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let bg = s.theme.bg
-    let surface = s.theme.surface
-    let border = s.theme.border
-    let text = s.theme.text
-    let muted = s.theme.muted
+    let bg = loon_launch.palette.background_color()
+    let surface = loon_launch.palette.background_alt_color()
+    let text = loon_launch.palette.foreground_color()
+    let muted = loon_launch.palette.muted_color()
     let accent = s.theme.accent
+    let clear = ui.Color.from_rgb(0u32, 0.0)
 
-    let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(16.0) })
-    let title = v.style(ui.Style {
-        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
-        color: .Some(text)
+    // Ventana: `window.loon-launch` de styles.rs (fondo @background, radio 6).
+    let root = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 6.0
+        clip_children: true
     })
-    let search = v.style(ui.Style {
+    // Franja del banner (112 px de layout.rs): fondo surface sin imagen (T3.1b).
+    let banner = v.style(ui.Style {
+        bg: .Some(surface)
+        radii: .Some(ui.CornerRadii.new(6.0, 6.0, 0.0, 0.0))
+        clip_children: true
+    })
+    // `.prompt-chip` de styles.rs: background-alt, foreground, radio 8, 11x17.
+    let chip_style = v.style(ui.Style {
         bg: .Some(surface)
         color: .Some(text)
         radius: 8.0
+        pad: ui.Insets.xy(17.0, 11.0)
+    })
+    let chip_text = v.style(ui.Style {
+        color: .Some(text)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    // `entry.search-entry`: min-height 20 + padding 12, radio 8,
+    // background-alt, foreground, border 1 transparent (foco: selected), 13 px.
+    let search = v.style(ui.Style {
+        bg: .Some(surface)
+        color: .Some(text)
+        caret_ink: .Some(text)
+        radius: 8.0
         border_w: 1.0
-        border: .Some(border)
-        caret_ink: .Some(accent)
-        pad: ui.Insets.xy(10.0, 6.0)
-        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        border: .Some(clear)
+        pressed_border: .Some(accent)
+        pad: ui.Insets.all(12.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    // Celdas: `row` de styles.rs (padding 8, radio 4, selected @selected,
+    // hover @background-alt). El padding de la celda lo fija ELEMENT_PAD=8.
+    let cell_normal = v.style(ui.Style {
+        hover_bg: .Some(surface)
+        radius: 4.0
+        pad: ui.Insets.all(8.0)
+    })
+    let cell_selected = v.style(ui.Style {
+        bg: .Some(accent)
+        radius: 4.0
+        pad: ui.Insets.all(8.0)
+    })
+    // `label.app-name`: 12 px, peso 500; en fila seleccionada color @background.
+    let name_normal = v.style(ui.Style {
+        color: .Some(text)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    let name_selected = v.style(ui.Style {
+        color: .Some(bg)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    // Lista: `listbox padding: 15px` de layout.rs; el derecho completa WIN_W.
+    let well_style = v.style(ui.Style {
+        clip_children: true
+        pad: ui.Insets { left: 15.0, top: 15.0, right: 13.0, bottom: 15.0, specified: true }
+    })
+    let name_clip = v.style(ui.Style { clip_children: true })
+    let empty_style = v.style(ui.Style { color: .Some(muted) })
+    let bar_style = v.style(ui.Style { bg: .Some(bg), radius: 2.0 })
+    let normal_label = v.style(ui.Style {
+        color: .Some(muted)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let active_label = v.style(ui.Style {
+        color: .Some(bg)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
     })
     let normal = v.style(ui.Style {
         color: .Some(muted)
@@ -143,16 +219,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         radius: 8.0
         pad: ui.Insets.xy(10.0, 6.0)
     })
-    let normal_label = v.style(ui.Style {
-        color: .Some(muted)
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-    })
-    let active_label = v.style(ui.Style {
-        color: .Some(bg)
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-    })
-    let empty_style = v.style(ui.Style { color: .Some(muted) })
-    let bar_style = v.style(ui.Style { bg: .Some(text), radius: 2.0 })
 
     // Fallback a nivel ventana (si el campo no tuviera foco).
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
@@ -173,59 +239,141 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
     let empty_text = if s.screen.wallpaper_mode { "Sin fondos" } else { "Sin resultados" }
 
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
-        v.text("title", "loon-launch", title)
-        // Widget de texto de pkg/ui (TextField con caret/selección/undo);
-        // no se reinventa editor. El prefijo `>` filtra acciones de poder.
-        v.field(
-            "search",
-            placeholder,
-            s.screen.query.clone(),
-            ui.FieldSpec {
-                w: .Fill
-                h: .Fixed { pt: 36.0 }
-                style: search
-                font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR))
-            },
-            |move text| .QueryChanged(move text),
-        )
-        // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
-        v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
-        v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
-        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
-        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
-        if s.screen.wallpaper_mode {
-            v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
-            v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
-            v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
-            v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root }) { mut v =>
+        // Cabecera de 112 px: franja surface + barra de búsqueda con margen
+        // lateral 100 (banner.rs) y chip de glifo (styles.rs).
+        v.col("banner", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 112.0 }
+            style: banner
+            justify: .Center
+            pad: ui.Insets { left: 100.0, top: 0.0, right: 100.0, bottom: 0.0, specified: true }
+        }) { mut v =>
+            v.row("searchbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.col("chip", ui.Box { w: .Hug, h: .Hug, style: chip_style }) { mut v =>
+                    v.text("glyph", "☰", chip_text)
+                }
+                // Widget de texto de pkg/ui (TextField con caret/selección/undo);
+                // no se reinventa editor. El prefijo `>` filtra acciones de poder.
+                v.field(
+                    "search",
+                    placeholder,
+                    s.screen.query.clone(),
+                    ui.FieldSpec {
+                        w: .Fill
+                        h: .Fixed { pt: 44.0 }
+                        style: search
+                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                    },
+                    |move text| .QueryChanged(move text),
+                )
+                // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
+                v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
+                v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+                v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
+                if s.screen.wallpaper_mode {
+                    v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
+                    v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
+                    v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
+                    v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+                }
+                v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
+            }
         }
-        v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
 
-        if s.screen.shown.is_empty() {
-            v.text("empty", empty_text, empty_style)
-        } else {
-            let progress = loon_launch.state.hold_progress(s.hold)
-            v.col("items", ui.Box { gap: 4.0 }) { mut v =>
-                for i in 0..s.screen.shown.len() {
-                    let item = s.screen.shown[i]
-                    let sel = i.to_i32() == s.screen.selected
-                    let row_style = if sel { active } else { normal }
-                    let label_style = if sel { active_label } else { normal_label }
-                    v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, style: row_style }) { mut v =>
-                        v.text("name", item.name.clone(), label_style)
-                        if s.screen.wallpaper_mode {
-                            // Sin render de imagen por ruta en pkg/ui Linux: se
-                            // muestra el nombre y la ruta real del media.
+        if s.screen.wallpaper_mode {
+            // Modo fondos: T3.1b porta el carrusel; hasta entonces se conserva
+            // la lista de T4 (nombre + ruta) sin romper la navegación.
+            if s.screen.shown.is_empty() {
+                v.text("empty", empty_text, empty_style)
+            } else {
+                v.col("items", ui.Box { gap: 4.0 }) { mut v =>
+                    for i in 0..s.screen.shown.len() {
+                        let item = s.screen.shown[i]
+                        let sel = i.to_i32() == s.screen.selected
+                        let row_style = if sel { active } else { normal }
+                        let label_style = if sel { active_label } else { normal_label }
+                        v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, style: row_style }) { mut v =>
+                            v.text("name", item.name.clone(), label_style)
                             v.text("path", item.media_path.clone(), label_style)
                         }
-                        if sel && progress > 0.0 {
-                            let w = 372.0 * progress.to_f32()
-                            v.rect("hold", ui.Box {
-                                w: .Fixed { pt: w }
-                                h: .Fixed { pt: 3.0 }
-                                style: bar_style
-                            })
+                    }
+                }
+            }
+        } else {
+            if s.screen.shown.is_empty() {
+                v.col("empty-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                    v.text("empty", empty_text, empty_style)
+                }
+            } else {
+                let total = s.screen.shown.len()
+                let offset = s.grid_offset
+                let progress = loon_launch.state.hold_progress(s.hold)
+                // Lista de apps: 3 columnas x 5 filas visibles (layout.rs),
+                // llenado column-major como grid.rs; el offset de columna actúa
+                // de scroll cuando hay más de 15 celdas.
+                v.col("well", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 260.0 }
+                    gap: 3.0
+                    style: well_style
+                }) { mut v =>
+                    for r in 0..5u64 {
+                        v.row_at("gridrow", r, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 3.0, align: .Center }) { mut v =>
+                            for c in 0..3u64 {
+                                let col = offset.to_u64() + c
+                                let idx = col * 5u64 + r
+                                if idx < total {
+                                    let item = s.screen.shown[idx]
+                                    let sel = idx.to_i32() == s.screen.selected
+                                    let row_style = if sel { cell_selected } else { cell_normal }
+                                    let label_style = if sel { name_selected } else { name_normal }
+                                    v.col_at("cell", idx, ui.Box {
+                                        w: .Fixed { pt: 171.0 }
+                                        h: .Fixed { pt: 46.0 }
+                                        style: row_style
+                                        align: .Center
+                                    }) { mut v =>
+                                        let holding = sel && progress > 0.0
+                                        let content_h = if holding { 27.0 } else { 30.0 }
+                                        v.row("content", ui.Box {
+                                            w: .Fill
+                                            h: .Fixed { pt: content_h }
+                                            gap: 10.0
+                                            align: .Center
+                                        }) { mut v =>
+                                            let icon_key = item.icon.clone()
+                                            let img = if icon_key.is_empty() {
+                                                ui.ImageId.none()
+                                            } else {
+                                                s.icon_images.lookup(icon_key.clone()) ?? ui.ImageId.none()
+                                            }
+                                            if !img.is_none() {
+                                                v.image("icon", ui.Size { w: 24.0, h: 24.0 }, img)
+                                            }
+                                            // Nombre en caja recortada de una línea
+                                            // (pkg/ui no da ellipsis; se recorta el alto).
+                                            let lw = if img.is_none() { 145.0 } else { 121.0 }
+                                            v.col("name-clip", ui.Box {
+                                                w: .Fixed { pt: lw }
+                                                h: .Fixed { pt: 20.0 }
+                                                style: name_clip
+                                            }) { mut v =>
+                                                v.text("name", item.name.clone(), label_style)
+                                            }
+                                        }
+                                        if holding {
+                                            let w = (171.0 - 16.0) * progress.to_f32()
+                                            v.rect("hold", ui.Box {
+                                                w: .Fixed { pt: w }
+                                                h: .Fixed { pt: 3.0 }
+                                                style: bar_style
+                                            })
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -239,26 +387,32 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .QueryChanged(text) => {
             s.hold = .Idle
             s.screen.set_query(text)
+            sync_grid_offset(mut s)
         }
         .Up => {
             s.hold = .Idle
             s.screen.move_by(-1)
+            sync_grid_offset(mut s)
         }
         .Down => {
             s.hold = .Idle
             s.screen.move_by(1)
+            sync_grid_offset(mut s)
         }
         .Left => {
             s.hold = .Idle
             s.screen.move_by(-1)
+            sync_grid_offset(mut s)
         }
         .Right => {
             s.hold = .Idle
             s.screen.move_by(1)
+            sync_grid_offset(mut s)
         }
         .ToggleWallpaperKind => {
             s.hold = .Idle
             s.screen.toggle_wallpaper_kind()
+            sync_grid_offset(mut s)
         }
         .Submit => {
             if loon_launch.state.hold_is_active(s.hold) {
@@ -323,6 +477,7 @@ fn apply_ipc(mut s: State, req: loon.core.daemon.Request, at_ms: u64) {
                 .Apps => s.screen.enter_apps_mode()
                 .Wallpapers => s.screen.enter_wallpaper_mode()
             }
+            sync_grid_offset(mut s)
         }
         .Hide => {
             s.hold = .Idle
@@ -356,6 +511,8 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
         ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating, start_hidden: true },
         ui.WaylandOptions {
             layer: .Some(.Overlay)
+            // Sin anclas (centrada), zona exclusiva 0: overlay.rs.
+            exclusive_zone: 0
             keyboard: .Exclusive
         },
     )
@@ -363,6 +520,12 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     defer sh.close()
     let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
     let state = new_state()
+    // Iconos de apps/poder: resolver PNG del tema y subir textura una vez.
+    state.icon_images = loon_launch.icons.load_icon_images(
+        mut sh,
+        state.screen.all_apps.clone(),
+        state.screen.power.clone(),
+    )
     let text = ui.OutlineText { advance: 8.0 }
 
     // Primer frame oculto (`start_hidden`): registra el control del campo.
@@ -389,7 +552,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             sh.set_visible(want_visible)
             applied_visible = want_visible
             if want_visible {
-                scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("search") }, draw, on)
+                scene.input_with(mut state, ui.Input.Focus { id: ui.key("root").child("banner").child("searchbar").child("search") }, draw, on)
                 scene.invalidate()
             } else {
                 was_focused = false

@@ -1,0 +1,33 @@
+//! Resolución pura del icono de una app al archivo PNG del tema, espejo de
+//! `src/icons.rs` (nombre de tema -> pixmaps/hicolor) sin GTK.
+namespace loon.core.icons
+
+pub fn icon_roots_from(data_home: Option<str>, home: Option<str>, data_dirs: Option<str>) -> Vec<str> {
+    loon.core.apps.data_dirs_from(data_home, home, data_dirs)
+}
+
+pub const HICOLOR_SIZES: [str; 8] = ["48x48", "64x64", "32x32", "128x128", "96x96", "24x24", "16x16", "256x256"]
+pub const HICOLOR_CATEGORIES: [str; 6] = ["apps", "mimetypes", "places", "devices", "status", "categories"]
+
+pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    if icon.is_empty() {
+        return out
+    }
+    if icon.starts_with("/") {
+        out.push(icon.clone())
+        return out
+    }
+    let file = std.text.concat(icon.clone(), ".png")
+    for root in roots {
+        out.push(std.path.join(std.path.join(root.clone(), "pixmaps"), file.clone()))
+        let hicolor = std.path.join(std.path.join(root.clone(), "icons"), "hicolor")
+        for category in HICOLOR_CATEGORIES {
+            for size in HICOLOR_SIZES {
+                let dir = std.path.join(hicolor.clone(), size.clone())
+                out.push(std.path.join(std.path.join(dir, category.clone()), file.clone()))
+            }
+        }
+    }
+    out
+}
