@@ -21,6 +21,8 @@ pub enum Msg {
     Submit
     EnterReleased
     HoldTick
+    CellClick(i32)
+    WheelScroll(i32)
     Hide
 }
 
@@ -338,6 +340,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         style: row_style
                                         align: .Center
                                     }) { mut v =>
+                                        // Celda pulsable: `on_click` la vuelve control
+                                        // interactivo (hover_bg de styles.rs) y manda al
+                                        // soltar (released), como GestureClick. Headers no
+                                        // ejecutan. El hover es solo pintura: no toca
+                                        // `screen.selected`.
+                                        if !item.is_header {
+                                            v.on_click(.CellClick(idx.to_i32()))
+                                        }
                                         let holding = sel && progress > 0.0
                                         let content_h = if holding { 27.0 } else { 30.0 }
                                         v.row("content", ui.Box {
@@ -380,6 +390,28 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         }
                     }
                 }
+                // Rueda sobre la lista: desplaza la ventana de columnas sin
+                // mover la selección (ScrolledWindow del Rust acotado).
+                v.on_input_masked(ui.InputMask.of(.Wheel), |move e| {
+                    match e.kind {
+                        .Wheel { dx, dy, .. } => {
+                            let step = loon.core.grid.wheel_step(dx, dy)
+                            if step == 0 {
+                                return .Take
+                            }
+                            let next = loon.core.grid.scroll_grid_offset(
+                                s.grid_offset,
+                                step,
+                                s.screen.shown.len(),
+                            )
+                            if next == s.grid_offset {
+                                return .Take
+                            }
+                            .Send(.WheelScroll(step))
+                        }
+                        _ => .Pass
+                    }
+                })
             }
         }
     }
@@ -453,6 +485,34 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     return move cmds
                 }
                 return run_item(mut s, item, move cmds)
+            }
+        }
+        .CellClick(index) => {
+            if s.screen.wallpaper_mode {
+                return move cmds
+            }
+            let target = loon.core.grid.click_target(s.screen.shown, index)
+            if target < 0 {
+                return move cmds
+            }
+            s.hold = .Idle
+            s.screen.selected = target
+            sync_grid_offset(mut s)
+            let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                s.visibility = loon.core.daemon.hide(s.visibility)
+                return move cmds
+            }
+            // GestureClick de Rust llama a run_selected directo: un click
+            // corto en una acción de poder ejecuta sin exigir hold.
+            return run_item(mut s, item, move cmds)
+        }
+        .WheelScroll(step) => {
+            if !s.screen.wallpaper_mode {
+                s.grid_offset = loon.core.grid.scroll_grid_offset(
+                    s.grid_offset,
+                    step,
+                    s.screen.shown.len(),
+                )
             }
         }
         .Hide => {

@@ -60,3 +60,91 @@ pub fn visible_offset(current: i32, selected: i32, total: u64) -> i32 {
     }
     if out < 0 { 0 } else if out > max_off { max_off } else { out }
 }
+
+/// Alto de una celda en la ventana Blood: contenido `ROW_H` + padding
+/// `ELEMENT_PAD` arriba y abajo (espejo de `ROW_H + 2 * ELEMENT_PAD` de
+/// `src/ui/layout.rs`).
+pub const CELL_H: i32 = ROW_H + 2 * ELEMENT_PAD
+
+/// Dirección de rueda en pasos de columna: +dy (rueda abajo) avanza, -dy
+/// retrocede; si no hay delta vertical se usa dx (trackpad horizontal).
+pub fn wheel_step(dx: f32, dy: f32) -> i32 {
+    if dy > 0.0 {
+        1
+    } else if dy < 0.0 {
+        -1
+    } else if dx > 0.0 {
+        1
+    } else if dx < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Mapea un punto local al well (padding de lista incluido) a su índice
+/// column-major en la ventana visible de 3x5 columnas + `offset`. Devuelve -1
+/// en padding, separaciones, fuera de la ventana o en una celda vacía
+/// (`idx >= total`).
+pub fn cell_at_point(x: f32, y: f32, offset: i32, total: u64) -> i32 {
+    if x < 0.0 || y < 0.0 {
+        return -1
+    }
+    let cw: f32 = cell_width().to_f32()
+    let ch: f32 = CELL_H.to_f32()
+    let col: i32 = -1
+    let row: i32 = -1
+    for ci in 0..COLS {
+        let ci_i: i32 = ci.to_i32()
+        let x0: f32 = (LIST_PAD + ci_i * (cell_width() + LIST_SPACING)).to_f32()
+        if x >= x0 && x < x0 + cw {
+            col = ci_i
+        }
+    }
+    for ri in 0..ROWS {
+        let ri_i: i32 = ri.to_i32()
+        let y0: f32 = (LIST_PAD + ri_i * (CELL_H + LIST_SPACING)).to_f32()
+        if y >= y0 && y < y0 + ch {
+            row = ri_i
+        }
+    }
+    if col < 0 || row < 0 {
+        return -1
+    }
+    let idx: i32 = (offset + col) * ROWS.to_i32() + row
+    if idx < 0 || idx >= total.to_i32() {
+        return -1
+    }
+    idx
+}
+
+/// Decisión de click: un item seleccionable (no header, dentro de rango) se
+/// selecciona y ejecuta; header, celda vacía o índice inválido se ignora (-1).
+/// Igual que `GestureClick` de `src/ui/grid.rs:448-467`, el click ejecuta por
+/// la vía directa de `run_selected` sin exigir hold, incluso en acciones de
+/// poder (`requires_hold` solo aplica a Enter mantenido).
+pub fn click_target(items: [loon.core.models.Item], index: i32) -> i32 {
+    if index < 0 || index.to_u64() >= items.len() {
+        return -1
+    }
+    if items[index.to_u64()].is_header {
+        return -1
+    }
+    index
+}
+
+/// Avanza la ventana de columnas con la rueda, acotada a
+/// `[0, max(0, columnas - COLS)]`, sin wrap.
+pub fn scroll_grid_offset(current: i32, delta: i32, total: u64) -> i32 {
+    let total_cols: i32 = if total == 0u64 { 0 } else { ((total + ROWS - 1u64) / ROWS).to_i32() }
+    let max_off: i32 = if total_cols > COLS.to_i32() { total_cols - COLS.to_i32() } else { 0 }
+    let base: i32 = if current < 0 { 0 } else if current > max_off { max_off } else { current }
+    let next: i32 = base + delta
+    if next < 0 {
+        0
+    } else if next > max_off {
+        max_off
+    } else {
+        next
+    }
+}

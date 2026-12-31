@@ -159,3 +159,59 @@ test "visible_offset_keeps_selected_column_in_three_columns" {
     // selección fuera de rango se ancla al último visible.
     assert loon.core.grid.visible_offset(0, 99, 20u64) == 1
 }
+
+test "point_maps_to_cell_with_offset_and_empty_cells_ignored" {
+    // Celda 0 (col 0, fila 0): x en [15, 186), y en [15, 61).
+    assert loon.core.grid.cell_at_point(20.0, 20.0, 0, 15u64) == 0
+    // Columna 1, fila 0 -> índice 5 (column-major).
+    assert loon.core.grid.cell_at_point(200.0, 20.0, 0, 15u64) == 5
+    // Offset de columna: col 0 visible con offset 1 es el índice 5.
+    assert loon.core.grid.cell_at_point(20.0, 20.0, 1, 30u64) == 5
+    // Columna 2, fila 4 -> índice 14.
+    assert loon.core.grid.cell_at_point(370.0, 215.0, 0, 15u64) == 14
+    // Padding izquierdo, separación entre columnas y entre filas: no hay celda.
+    assert loon.core.grid.cell_at_point(5.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(187.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(20.0, 62.0, 0, 15u64) == -1
+    // Celda vacía (total 2): fila 2, columna 0 -> índice 2 fuera de la lista.
+    assert loon.core.grid.cell_at_point(20.0, 120.0, 0, 2u64) == -1
+    // Fuera de la ventana 3x5.
+    assert loon.core.grid.cell_at_point(600.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(20.0, 260.0, 0, 15u64) == -1
+}
+
+test "click_target_ignores_headers_and_bypasses_hold_like_gesture_click" {
+    let header = loon.core.models.Item.header("Aplicaciones")
+    let app = app("A")
+    let power = loon.core.models.Item.app("Apagar", "systemctl poweroff", "x")
+    let items: Vec<loon.core.models.Item> = [header, app, power]
+    // Header (si aparece) y fuera de rango no ejecutan.
+    assert loon.core.grid.click_target(items, 0) == -1
+    assert loon.core.grid.click_target(items, -1) == -1
+    assert loon.core.grid.click_target(items, 3) == -1
+    // App normal selecciona+ejecuta.
+    assert loon.core.grid.click_target(items, 1) == 1
+    // Acción de poder: GestureClick de Rust llama a run_selected directo,
+    // sin pasar por el hold de teclado; el click corto también ejecuta.
+    assert loon.core.filter.requires_hold("systemctl poweroff")
+    assert loon.core.grid.click_target(items, 2) == 2
+}
+
+test "wheel_scroll_clamps_at_bounds_without_wrap" {
+    // 30 items = 6 columnas; ventana de 3 -> max_offset 3.
+    assert loon.core.grid.scroll_grid_offset(0, -1, 30u64) == 0
+    assert loon.core.grid.scroll_grid_offset(0, 1, 30u64) == 1
+    assert loon.core.grid.scroll_grid_offset(2, 2, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(3, 1, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(3, -1, 30u64) == 2
+    // Menos de 3 columnas o lista vacía: no hay scroll.
+    assert loon.core.grid.scroll_grid_offset(0, 1, 5u64) == 0
+    assert loon.core.grid.scroll_grid_offset(0, 1, 0u64) == 0
+    // Offset fuera de rango se ancla a los límites antes de aplicar delta.
+    assert loon.core.grid.scroll_grid_offset(99, 0, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(-5, 1, 30u64) == 1
+    // Signo de la rueda: +dy (rueda abajo) avanza, -dy retrocede.
+    assert loon.core.grid.wheel_step(0.0, 1.0) == 1
+    assert loon.core.grid.wheel_step(0.0, -1.0) == -1
+    assert loon.core.grid.wheel_step(0.0, 0.0) == 0
+}
