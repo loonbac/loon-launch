@@ -1,0 +1,26 @@
+//! Detección pura del acento vivo: cadencia del poll y si el contenido del
+//! archivo de acento cambió respecto al último aplicado.
+namespace loon.core.accent
+
+pub const POLL_MS: u64 = 250u64
+
+pub fn poll_due(last_poll_ms: u64, now_ms: u64) -> bool {
+    now_ms >= last_poll_ms + POLL_MS
+}
+
+pub fn reload_needed(prev: Option<u32>, next: Option<u32>) -> bool {
+    match prev {
+        .None => match next {
+            .None => false
+            .Some(_) => true
+        }
+        .Some(a) => match next {
+            .None => true
+            .Some(b) => a != b
+        }
+    }
+}
+
+pub fn mtime_changed(prev_ns: i64, next_ns: i64) -> bool {
+    prev_ns != next_ns
+}

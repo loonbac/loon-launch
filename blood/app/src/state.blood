@@ -53,6 +53,26 @@ pub fn Screen.load(
     s.repopulate()
 }
 
+/// Refresco al presentar (espejo de `present_and_focus` de `src/ui/mod.rs:342-354`):
+/// recarga apps/poder/fondos y repuebla el grid con la query vacía como
+/// `present_and_focus` + `banner.entry.set_text("")`; el modo lo fija el
+/// llamador con `enter_apps_mode`/`enter_wallpaper_mode` (en fondos arranca
+/// en animados y selección 0; en apps conserva la selección si sigue válida,
+/// porque `normalize_selection` la mantiene). No toca `pinned_accent`, tema ni
+/// iconos.
+pub fn Screen.refresh_on_present(
+    mut s: Screen,
+    apps: Vec<loon.core.models.Item>,
+    power: Vec<loon.core.models.Item>,
+    wallpapers: Vec<loon.core.models.Item>,
+) {
+    s.all_apps = apps.clone()
+    s.power = power.clone()
+    s.wallpapers = wallpapers.clone()
+    s.query = ""
+    s.repopulate()
+}
+
 /// Entra al selector de fondos (acción `wallpaper-mode`): arranca en animados,
 /// limpia la query y repuebla (equivalente a abrir en modo fondos en Rust).
 pub fn Screen.enter_wallpaper_mode(mut s: Screen) {

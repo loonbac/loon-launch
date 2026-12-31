@@ -1,0 +1,120 @@
+namespace loon.core.headers_tests
+
+priv fn near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.001
+}
+
+test "parse_index_reads_valid_lines_and_skips_comments_and_malformed" {
+    let text = "# cabecera\n\ncl_a.jpg\t250.4\t0.331\t0.48\nrota.jpg\t10\t0.2\nfuera.jpg\t400\t0.1\t0.2\nno_num.jpg\tabc\t0.1\t0.2\n\t10\t0.1\t0.2\nb.png\t6.6\t0.536\t0.569\n"
+    let headers = loon.core.headers.parse_index(text)
+    assert headers.len() == 2u64
+    assert headers[0].file == "cl_a.jpg"
+    assert near(headers[0].hue, 250.4)
+    assert headers[1].file == "b.png"
+    assert near(headers[1].hue, 6.6)
+}
+
+test "hue_of_hex_matches_rust_and_rejects_gray_or_invalid" {
+    let red = loon.core.headers.hue_of("#FF0000") ?? -1.0
+    assert near(red, 0.0)
+    let green = loon.core.headers.hue_of(" #00ff00\n") ?? -1.0
+    assert near(green, 120.0)
+    let blue = loon.core.headers.hue_of("#0000FF") ?? -1.0
+    assert near(blue, 240.0)
+    assert loon.core.headers.hue_of("#808080") is .None
+    assert loon.core.headers.hue_of("#12345") is .None
+    assert loon.core.headers.hue_of("FF0000") is .None
+    assert loon.core.headers.hue_of("#GG0000") is .None
+}
+
+test "matching_uses_circular_window_of_30_degrees_inclusive" {
+    let headers: Vec<loon.core.headers.Header> = [
+        loon.core.headers.Header { file: "a.jpg", hue: 350.0 },
+        loon.core.headers.Header { file: "b.jpg", hue: 30.0 },
+        loon.core.headers.Header { file: "c.jpg", hue: 30.1 },
+        loon.core.headers.Header { file: "d.jpg", hue: 100.0 },
+    ]
+    assert near(loon.core.headers.hue_distance(350.0, 10.0), 20.0)
+    assert near(loon.core.headers.hue_distance(10.0, 350.0), 20.0)
+    let got = loon.core.headers.matching(headers.clone(), 0.0)
+    assert got.len() == 2u64
+    assert got[0].file == "a.jpg"
+    assert got[1].file == "b.jpg"
+    // 0.0° y 360.0° son el mismo tono (distancia 0).
+    assert near(loon.core.headers.hue_distance(0.0, 360.0), 0.0)
+}
+
+test "pick_prefers_matching_and_falls_back_to_all_without_candidates" {
+    let headers: Vec<loon.core.headers.Header> = [
+        loon.core.headers.Header { file: "a.jpg", hue: 0.0 },
+        loon.core.headers.Header { file: "b.jpg", hue: 120.0 },
+        loon.core.headers.Header { file: "c.jpg", hue: 240.0 },
+    ]
+    let matched = loon.core.headers.pick(headers.clone(), .Some(125.0), 7u64) ?? loon.core.headers.Header { file: "", hue: 0.0 }
+    assert matched.file == "b.jpg"
+
+    // Sin acento: usa todo el catálogo con el roll.
+    let any = loon.core.headers.pick(headers.clone(), .None, 1u64) ?? loon.core.headers.Header { file: "", hue: 0.0 }
+    assert any.file == "b.jpg"
+
+    // Con acento pero sin candidatas dentro de ±30°: cae a todas.
+    let fallback = loon.core.headers.pick(headers.clone(), .Some(60.0), 2u64) ?? loon.core.headers.Header { file: "", hue: 0.0 }
+    assert fallback.file == "c.jpg"
+
+    let empty: Vec<loon.core.headers.Header> = []
+    assert loon.core.headers.pick(empty, .Some(0.0), 0u64) is .None
+}
+
+test "candidate_paths_rotates_from_pick_through_every_header" {
+    let headers: Vec<loon.core.headers.Header> = [
+        loon.core.headers.Header { file: "a.jpg", hue: 0.0 },
+        loon.core.headers.Header { file: "b.jpg", hue: 120.0 },
+        loon.core.headers.Header { file: "c.jpg", hue: 240.0 },
+    ]
+    let files = loon.core.headers.candidate_files(headers.clone(), .Some(125.0), 0u64)
+    assert files.len() == 3u64
+    assert files[0] == "b.jpg"
+    assert files[1] == "c.jpg"
+    assert files[2] == "a.jpg"
+
+    let paths = loon.core.headers.candidate_paths("/data/headers", headers.clone(), .None, 0u64)
+    assert paths.len() == 3u64
+    assert paths[0] == "/data/headers/a.jpg"
+    assert paths[1] == "/data/headers/b.jpg"
+    assert paths[2] == "/data/headers/c.jpg"
+
+    let empty: Vec<loon.core.headers.Header> = []
+    assert loon.core.headers.candidate_paths("/d", empty, .Some(0.0), 0u64).len() == 0u64
+}
+
+test "dominant_hue_rgba_and_header_extensions" {
+    let red: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 200u8, 0u8, 0u8, 255u8]
+    let h = loon.core.headers.dominant_hue_rgba(red, 2u32, 1u32) ?? -1.0
+    assert near(h, 0.0)
+    let gray: Vec<u8> = [128u8, 128u8, 128u8, 255u8]
+    assert loon.core.headers.dominant_hue_rgba(gray, 1u32, 1u32) is .None
+    let empty: Vec<u8> = []
+    assert loon.core.headers.dominant_hue_rgba(empty, 0u32, 0u32) is .None
+
+    assert loon.core.headers.header_image_ext("cl_a.JPG")
+    assert loon.core.headers.header_image_ext("cl_a.jpeg")
+    assert loon.core.headers.header_image_ext("cl_a.png")
+    assert loon.core.headers.header_image_ext("cl_a.webp")
+    assert !loon.core.headers.header_image_ext("index.tsv")
+    assert !loon.core.headers.header_image_ext("notas.txt")
+}
+
+test "cover_rect_crops_centered_to_destination_aspect" {
+    // Imagen más ancha que 550:112: recorta a los lados.
+    let (x, y, w, h) = loon.core.headers.cover_rect(1600u32, 224u32, 550u32, 112u32)
+    assert y == 0u32
+    assert h == 224u32
+    assert x == 250u32
+    assert w == 1100u32
+    // Imagen más alta: recorta arriba y abajo.
+    let (x2, y2, w2, h2) = loon.core.headers.cover_rect(1100u32, 1000u32, 550u32, 112u32)
+    assert x2 == 0u32
+    assert w2 == 1100u32
+    assert h2 == 224u32
+    assert y2 == 388u32
+}

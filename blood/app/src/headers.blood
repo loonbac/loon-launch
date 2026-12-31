@@ -1,0 +1,201 @@
+//! Cabeceras de la UI: catálogo por tono (índice `index.tsv` o construido en
+//! runtime decodificando los archivos), elección por hue del acento efectivo,
+//! recorte `cover` centrado a 2x ancho (1100x224) y subida como textura.
+//! Referencia Rust: `src/ui/headers.rs`, `src/ui/banner.rs` (`show_header`).
+namespace loon_launch.headers
+
+priv fn read_file_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out: Option<Vec<u8>> = try {
+        Option.Some(std.sys.Fs.read(path.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    out
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(path.clone())?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+priv fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(path.clone())?
+        st.kind is .Dir
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    let out: Option<str> = try {
+        Option.Some(std.sys.Fs.read_text(path.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    out
+}
+
+/// Directorio de cabeceras: override explícito, luego `share/loon-launch/headers`
+/// en XDG (misma regla que `wallpapers.headers_src_dirs_from`) y por último
+/// `assets/headers` del árbol (desarrollo). Devuelve el primero existente.
+pub fn resolve_headers_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let override_dir = std.sys.Env.var("LOON_LAUNCH_HEADERS_DIR")
+    if override_dir is .Some(d) {
+        if dir_exists(d.clone()) {
+            return .Some(d.clone())
+        }
+    }
+    let candidates = loon.core.wallpapers.headers_src_dirs_from(
+        std.sys.Env.var("XDG_DATA_HOME"),
+        std.sys.Env.var("HOME"),
+        std.sys.Env.var("XDG_DATA_DIRS"),
+    )
+    for dir in candidates {
+        if dir_exists(dir.clone()) {
+            return .Some(dir.clone())
+        }
+    }
+    if dir_exists("assets/headers".clone()) {
+        return .Some("assets/headers".clone())
+    }
+    if dir_exists("../assets/headers".clone()) {
+        return .Some("../assets/headers".clone())
+    }
+    .None
+}
+
+/// Carga el catálogo: si existe `index.tsv` lo consume; si no, construye el
+/// índice en runtime decodificando las imágenes del directorio (sin escribir
+/// en assets).
+pub fn load_catalog() -> (str, Vec<loon.core.headers.Header>) needs { std.sys.Env, std.sys.Fs } {
+    let empty: Vec<loon.core.headers.Header> = []
+    let dir_opt = resolve_headers_dir()
+    let .Some(dir) = dir_opt else { return ("".clone(), empty) }
+    let index_path = std.path.join(dir.clone(), "index.tsv".clone())
+    if file_exists(index_path.clone()) {
+        let text_opt = read_text_opt(index_path.clone())
+        if text_opt is .Some(text) {
+            let parsed = loon.core.headers.parse_index(text.clone())
+            if parsed.len() > 0u64 {
+                return (dir.clone(), parsed)
+            }
+        }
+    }
+    let built = build_index_from_files(dir.clone())
+    (dir.clone(), built)
+}
+
+/// Índice de runtime: lista las imágenes del directorio, las decodifica con
+/// `pkg/image` y calcula el tono dominante con el core.
+pub fn build_index_from_files(dir: str) -> Vec<loon.core.headers.Header> needs { std.sys.Fs } {
+    let out: Vec<loon.core.headers.Header> = []
+    let entries: Option<Vec<std.sys.DirEntry>> = try {
+        Option.Some(std.sys.Fs.list(dir.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(entries) = entries else { return out }
+    let names: Vec<str> = []
+    for entry in move entries {
+        if loon.core.headers.header_image_ext(entry.name.clone()) {
+            names.push(entry.name.clone())
+        }
+    }
+    std.Vec.sort_by(mut names, { a, b => std.text.cmp(a.clone(), b.clone()) })
+    for name in names {
+        let path = std.path.join(dir.clone(), name.clone())
+        let bytes_opt = read_file_opt(path.clone())
+        let .Some(data) = bytes_opt else { continue }
+        let pixels: Vec<u8> = []
+        let hdr: Option<image.Header> = try {
+            Option.Some(image.decode_into(data.view_of(), image.Caps.default(), mut pixels)?)
+        } catch {
+            _ => Option.None
+        }
+        let .Some(header) = hdr else { continue }
+        let hue_opt = loon.core.headers.dominant_hue_rgba(
+            pixels.view_of(),
+            header.w,
+            header.h,
+        )
+        let .Some(hue) = hue_opt else { continue }
+        out.push(loon.core.headers.Header { file: name.clone(), hue: hue })
+    }
+    out
+}
+
+/// Decodifica `path` y la sube como textura `1100x224` (2x de 550x112) con
+/// recorte `cover` centrado. `.None` si no se puede leer/decodificar.
+pub fn decode_banner(mut sh: ui.Window, path: str, existing: ui.ImageId) -> Option<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
+    let bytes_opt = read_file_opt(path.clone())
+    let .Some(data) = bytes_opt else { return .None }
+    let decoded: Option<image.Image> = try {
+        Option.Some(image.decode(data.view_of(), image.Caps.default())?)
+    } catch {
+        _ => Option<image.Image>.None
+    }
+    let .Some(src) = decoded else { return .None }
+    if src.w == 0u32 || src.h == 0u32 {
+        return .None
+    }
+    let (cx, cy, cw, ch) = loon.core.headers.cover_rect(src.w, src.h, 550u32, 112u32)
+    if cw == 0u32 || ch == 0u32 {
+        return .None
+    }
+    let rect = image.Rect { x: cx, y: cy, w: cw, h: ch }
+    let cropped: Option<image.Image> = try {
+        Option.Some(image.crop(src, rect)?)
+    } catch {
+        _ => Option<image.Image>.None
+    }
+    let .Some(crop_img) = cropped else { return .None }
+    let resized: Option<image.Image> = try {
+        Option.Some(image.resample(crop_img, 1100u32, 224u32, .Bilinear)?)
+    } catch {
+        _ => Option<image.Image>.None
+    }
+    let .Some(final_img) = resized else { return .None }
+    let id = sh.replace_image(existing, final_img.pixels.view_of(), final_img.w.to_u64(), final_img.h.to_u64())
+    if id.is_none() { .None } else { .Some(id) }
+}
+
+/// Reelige cabecera para el acento efectivo (tono ±30° circular) rotando hasta
+/// decodificar. Devuelve `.None` si no hay catálogo o ninguna decodifica
+/// (el draw cae al degradado púrpura de 3 stops).
+pub fn select_banner(
+    mut sh: ui.Window,
+    dir: str,
+    headers: Vec<loon.core.headers.Header>,
+    accent_hue: Option<f64>,
+    roll: u64,
+    existing: ui.ImageId,
+) -> Option<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
+    let paths = loon.core.headers.candidate_paths(dir.clone(), headers.clone(), accent_hue, roll)
+    for path in paths {
+        let id_opt = decode_banner(mut sh, path.clone(), existing)
+        if id_opt is .Some(id) {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// Tono del acento efectivo (`0xRRGGBB`), o `.None` si es gris/ausente.
+pub fn accent_hue(rgb: Option<u32>) -> Option<f64> {
+    match rgb {
+        .Some(v) => {
+            let r = ((v >> 16u32) & 255u32).to_u8()
+            let g = ((v >> 8u32) & 255u32).to_u8()
+            let b = (v & 255u32).to_u8()
+            loon.core.headers.rgb_hue(r, g, b)
+        }
+        .None => .None,
+    }
+}

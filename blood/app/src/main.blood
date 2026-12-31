@@ -42,6 +42,17 @@ struct State {
     /// Columna inicial de la ventana visible de 3x5 celdas (scroll horizontal
     /// por selección, espejo de `grid.rs` + `layout.rs`).
     grid_offset: i32
+    /// Catálogo de cabeceras por tono (índice `index.tsv` o runtime).
+    header_dir: str
+    headers: Vec<loon.core.headers.Header>
+    /// Textura de la cabecera vigente (`.None` = degradado púrpura fallback).
+    banner_image: ui.ImageId
+    /// Último acento efectivo aplicado al tema (para detectar cambios).
+    applied_accent: Option<u32>
+    /// Último sondeo del acento vivo (cadencia >= 250 ms).
+    last_accent_poll_ms: u64
+    /// `roll` de la última presentación (cambia la cabecera cada apertura).
+    banner_roll: u64
 }
 
 fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -57,6 +68,7 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let pinned: Option<Option<u32>> = .None
     let file_accent = loon_launch.palette.load_accent()
     let effective = loon.core.wallpapers.resolve_accent(pinned, file_accent)
+    let (header_dir, headers) = loon_launch.headers.load_catalog()
     State {
         screen: move screen
         hold: loon_launch.state.HoldState.Idle
@@ -65,6 +77,12 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         visibility: loon.core.daemon.initial_visibility()
         icon_images: Map.new<str, ui.ImageId>()
         grid_offset: 0
+        header_dir: header_dir
+        headers: headers
+        banner_image: ui.ImageId.none()
+        applied_accent: effective
+        last_accent_poll_ms: 0u64
+        banner_roll: 0u64
     }
 }
 
@@ -114,6 +132,7 @@ fn run_item(mut s: State, item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) 
         )
         let effective = loon.core.wallpapers.resolve_accent(s.pinned_accent, file_accent)
         s.theme = loon_launch.palette.theme_for_accent(effective)
+        s.applied_accent = effective
     }
     let next = launch_item(item, move cmds)
     s.visibility = loon.core.daemon.hide(s.visibility)
@@ -147,11 +166,27 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         radius: 6.0
         clip_children: true
     })
-    // Franja del banner (112 px de layout.rs): fondo surface sin imagen (T3.1b).
+    // Franja del banner (112 px de layout.rs): fallback degradado púrpura de
+    // 3 stops (banner.rs: degradado lineal 0.0/0.5/1.0; pkg/ui da 2 stops por
+    // gradiente, así que se compone en 2 tramos verticales equivalentes).
     let banner = v.style(ui.Style {
         bg: .Some(surface)
         radii: .Some(ui.CornerRadii.new(6.0, 6.0, 0.0, 0.0))
         clip_children: true
+    })
+    let grad_top = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(31u8, 8u8, 61u8, 1.0)
+            to: ui.Color.srgb(107u8, 26u8, 148u8, 1.0)
+            vertical: false
+        })
+    })
+    let grad_bottom = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(107u8, 26u8, 148u8, 1.0)
+            to: ui.Color.srgb(20u8, 5u8, 46u8, 1.0)
+            vertical: false
+        })
     })
     // `.prompt-chip` de styles.rs: background-alt, foreground, radio 8, 11x17.
     let chip_style = v.style(ui.Style {
@@ -245,48 +280,60 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let empty_text = if s.screen.wallpaper_mode { "Sin fondos" } else { "Sin resultados" }
 
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root }) { mut v =>
-        // Cabecera de 112 px: franja surface + barra de búsqueda con margen
-        // lateral 100 (banner.rs) y chip de glifo (styles.rs).
-        v.col("banner", ui.Box {
-            w: .Fill
-            h: .Fixed { pt: 112.0 }
-            style: banner
-            justify: .Center
-            pad: ui.Insets { left: 100.0, top: 0.0, right: 100.0, bottom: 0.0, specified: true }
-        }) { mut v =>
-            v.row("searchbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                v.col("chip", ui.Box { w: .Hug, h: .Hug, style: chip_style }) { mut v =>
-                    v.text("glyph", "☰", chip_text)
+        // Cabecera de 112 px (oculta en modo fondos como banner.apply_mode):
+        // imagen `cover` de header si hay textura, o degradado púrpura 3 stops;
+        // barra de búsqueda superpuesta con margen lateral 100 (banner.rs).
+        if !s.screen.wallpaper_mode {
+            v.stack("banner", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 112.0 }
+                style: banner
+            }) { mut v =>
+                if !s.banner_image.is_none() {
+                    v.image("banner-img", ui.Size { w: 550.0, h: 112.0 }, s.banner_image)
+                } else {
+                    v.col("banner-fallback", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        v.rect("grad-top", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: grad_top })
+                        v.rect("grad-bottom", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: grad_bottom })
+                    }
                 }
-                // Widget de texto de pkg/ui (TextField con caret/selección/undo);
-                // no se reinventa editor. El prefijo `>` filtra acciones de poder.
-                v.field(
-                    "search",
-                    placeholder,
-                    s.screen.query.clone(),
-                    ui.FieldSpec {
-                        w: .Fill
-                        h: .Fixed { pt: 44.0 }
-                        style: search
-                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
-                    },
-                    |move text| .QueryChanged(move text),
-                )
-                // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
-                v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
-                v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
-                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
-                v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
-                // `on_key` del campo va antes que las teclas propias del field:
-                // en apps Left/Right mueven la selección, nunca el caret (keys.rs
-                // con Propagation::Stop), y en fondos mueven el carrusel.
-                v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
-                v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
-                if s.screen.wallpaper_mode {
-                    v.on_key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
-                    v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+                v.col("search-layer", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    justify: .Center
+                    pad: ui.Insets { left: 100.0, top: 0.0, right: 100.0, bottom: 0.0, specified: true }
+                }) { mut v =>
+                    v.row("searchbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        v.col("chip", ui.Box { w: .Hug, h: .Hug, style: chip_style }) { mut v =>
+                            v.text("glyph", "☰", chip_text)
+                        }
+                        // Widget de texto de pkg/ui (TextField con caret/selección/undo);
+                        // no se reinventa editor. El prefijo `>` filtra acciones de poder.
+                        v.field(
+                            "search",
+                            placeholder,
+                            s.screen.query.clone(),
+                            ui.FieldSpec {
+                                w: .Fill
+                                h: .Fixed { pt: 44.0 }
+                                style: search
+                                font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                            },
+                            |move text| .QueryChanged(move text),
+                        )
+                        // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
+                        v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
+                        v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+                        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
+                        // `on_key` del campo va antes que las teclas propias del field:
+                        // en apps Left/Right mueven la selección, nunca el caret (keys.rs
+                        // con Propagation::Stop), y en fondos mueven el carrusel.
+                        v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
+                        v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
+                        v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
+                    }
                 }
-                v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
             }
         }
 
@@ -616,6 +663,33 @@ fn secondary(dir: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std
     if sent { 0u8 } else { 1u8 }
 }
 
+/// Reelege la cabecera para el acento efectivo (rotación hasta decodificar).
+/// `roll` distinto en cada presentación cambia la imagen (headers.rs).
+fn reload_banner(
+    mut sh: ui.Window,
+    mut state: State,
+    roll: u64,
+) needs { std.sys.Fs, ui.WindowHost } {
+    let hue = loon_launch.headers.accent_hue(state.applied_accent)
+    let id_opt = loon_launch.headers.select_banner(
+        mut sh,
+        state.header_dir.clone(),
+        state.headers.clone(),
+        hue,
+        roll,
+        state.banner_image,
+    )
+    if id_opt is .Some(id) {
+        state.banner_image = id
+    }
+}
+
+/// Roll de cabecera de esta presentación: reloj en ms mezclado con un
+/// contador de aperturas; reproducible en tests mediante la función pura.
+fn next_roll(prev: u64, now_ms: u64) -> u64 {
+    (prev * 6364136223846793005u64 + now_ms * 1442695040888963407u64 + 1u64) ^ (now_ms >> 3u64)
+}
+
 fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
     let socket_path = loon.core.daemon.socket_path(runtime_dir.clone())
     loon_launch.daemon.remove_socket_quiet(socket_path.clone())
@@ -667,6 +741,13 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     // solicitud pendiente para aplicarlo cuando la declaración ya tenga el nodo.
     let applied_wallpaper_mode = state.screen.wallpaper_mode
     let pending_focus = false
+    // Poll barato del acento vivo (>=250 ms): contenido/mtime de accent.txt.
+    let accent_path_opt: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(home) => .Some(loon_launch.palette.accent_path(home))
+        .None => .None
+    }
+    let last_accent_mtime: i64 = -1i64
+    state.last_accent_poll_ms = now_ms()
     while open {
         let now = now_ms()
         // 1) Órdenes IPC pendientes (tope acotado por vuelta).
@@ -676,12 +757,61 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             apply_ipc(mut state, req, now)
             scene.invalidate()
         }
+        // 1b) Acento vivo: poll barato (>=250 ms) de accent.txt (contenido/mtime
+        // vía std.sys.Fs). Si el acento efectivo cambia y no hay pin activo
+        // (pinned_accent de fondos estáticos NO se pisa), recarga tema y
+        // reelege cabecera. Espejo del monitor GIO de styles.rs:147-164.
+        if loon.core.accent.poll_due(state.last_accent_poll_ms, now) {
+            state.last_accent_poll_ms = now
+            let mtime_ns: i64 = match accent_path_opt {
+                .Some(path) => try {
+                    let st = std.sys.Fs.stat(path.clone())?
+                    st.modified.ns
+                } catch {
+                    _ => 0i64
+                }
+                .None => 0i64
+            }
+            if loon.core.accent.mtime_changed(last_accent_mtime, mtime_ns) {
+                last_accent_mtime = mtime_ns
+                let file_accent = loon_launch.palette.load_accent()
+                let effective = loon.core.wallpapers.resolve_accent(state.pinned_accent, file_accent)
+                if loon.core.accent.reload_needed(state.applied_accent, effective) {
+                    state.applied_accent = effective
+                    state.theme = loon_launch.palette.theme_for_accent(effective)
+                    state.banner_roll = next_roll(state.banner_roll, now)
+                    reload_banner(mut sh, mut state, state.banner_roll)
+                    scene.invalidate()
+                }
+            }
+        }
         // 2) Sincroniza la ventana nativa con la visibilidad pura.
         let want_visible = loon.core.daemon.is_visible(state.visibility)
         if want_visible != applied_visible {
             sh.set_visible(want_visible)
             applied_visible = want_visible
             if want_visible {
+                // Refresco al presentar (src/ui/mod.rs:342-354): recarga
+                // apps/poder/fondos y repuebla con query vacía; el modo lo fijó
+                // apply_ipc (apps o fondos en animados) y pinned_accent/tema no
+                // se tocan. La cabecera se reelege en cada apertura.
+                let fresh_apps = loon.core.apps.load_apps()
+                let fresh_power = loon.core.apps.power_actions(loon.core.power.host_can_hibernate())
+                let fresh_wallpapers = loon.core.wallpapers.load_wallpapers()
+                loon_launch.wallpapers.spawn_missing_thumbnails(fresh_wallpapers.clone())
+                state.screen.refresh_on_present(fresh_apps, fresh_power, fresh_wallpapers)
+                if state.screen.wallpaper_mode {
+                    state.screen.wallpaper_static = false
+                    state.screen.selected = 0
+                    state.screen.repopulate()
+                }
+                state.grid_offset = loon.core.grid.visible_offset(
+                    state.grid_offset,
+                    state.screen.selected,
+                    state.screen.shown.len(),
+                )
+                state.banner_roll = next_roll(state.banner_roll, now)
+                reload_banner(mut sh, mut state, state.banner_roll)
                 pending_focus = true
                 scene.invalidate()
             } else {
@@ -731,7 +861,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             let target = if state.screen.wallpaper_mode {
                 ui.key("root").child("items")
             } else {
-                ui.key("root").child("banner").child("searchbar").child("search")
+                ui.key("root").child("banner").child("search-layer").child("searchbar").child("search")
             }
             scene.input_with(mut state, ui.Input.Focus { id: target }, draw, on)
         }
