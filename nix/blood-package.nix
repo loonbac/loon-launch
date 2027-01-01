@@ -1,9 +1,9 @@
 # Paquete Nix del binario Blood de loon-launch (ADITIVO: el paquete Rust de
 # `default.nix` sigue siendo `packages.loon-launch` y `default`).
 #
-# Receta replicada de PORT (`~/Proyectos/port/flake.nix:40-233`), incluido el
-# compilador Blood 0.0.29 fijado por tarball/hash y el chroot con
-# `unshare -Urm` para el sandbox de compilación de Blood.
+# Receta (patrón de PORT en `~/Proyectos/port/flake.nix:40-233`, que sigue en
+# 0.0.28) con el compilador Blood 0.0.29 fijado por tarball/hash oficial y
+# el chroot con `unshare -Urm` para el sandbox de compilación de Blood.
 {
   lib,
   stdenv,
