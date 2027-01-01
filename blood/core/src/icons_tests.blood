@@ -29,3 +29,10 @@ test "empty_or_missing_icon_has_no_candidates" {
     assert loon.core.icons.icon_candidates("", ["/usr/share"]).len() == 0u64
     assert loon.core.icons.icon_candidates("firefox", []).len() == 0u64
 }
+
+test "theme_icon_fallbacks_cover_papirus_and_breeze_symbolic_actions" {
+    let got = loon.core.icons.icon_candidates("system-shutdown", ["/usr/share"])
+    assert got.contains("/usr/share/icons/breeze/actions/16/system-shutdown-symbolic.svg")
+    assert got.contains("/usr/share/icons/Papirus-Dark/symbolic/actions/system-shutdown-symbolic.svg")
+    assert got.contains("/usr/share/icons/Adwaita/symbolic/actions/system-shutdown-symbolic.svg")
+}
