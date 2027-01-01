@@ -287,7 +287,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     } else {
         "Buscar app…  ('>' = poder)"
     }
-    let empty_text = if s.screen.wallpaper_mode { "Sin fondos" } else { "Sin resultados" }
+    let empty_text = ""
 
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root }) { mut v =>
         // Cabecera de 112 px (oculta en modo fondos como banner.apply_mode):
@@ -771,6 +771,10 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     )
     if !sh.is_open() { return 2u8 }
     defer sh.close()
+    let _ = sh.font(ui.FACE_REGULAR, "JetBrainsMono Nerd Font", 0u8)
+    let _ = sh.font(ui.FACE_MEDIUM, "JetBrainsMono Nerd Font", 1u8)
+    let _ = sh.font(ui.FACE_SEMIBOLD, "JetBrainsMono Nerd Font", 2u8)
+    let _ = sh.font(ui.FACE_BOLD, "JetBrainsMono Nerd Font", 3u8)
     let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
     let state = new_state()
     // Iconos de apps/poder: resolver PNG del tema y subir textura una vez.
