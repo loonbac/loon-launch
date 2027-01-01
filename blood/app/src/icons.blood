@@ -40,8 +40,78 @@ pub fn resolve_icon_path(icon: str) -> Option<str> needs { std.sys.Env, std.sys.
 
 /// Decodifica un PNG y lo sube al renderer como `ImageId`; `.None` si el
 /// archivo no se puede leer/decodificar (la celda cae a texto sin romper).
-pub fn decode_icon(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
-    let .Some(data) = read_file_opt(path.clone()) else { return .None }
+/// Rasteriza un SVG a PNG en la caché del usuario y devuelve la ruta.
+/// `rsvg-convert` es dependencia blanda: si no existe o falla, `.None`
+/// y la celda cae a texto (en Nix lo trae el paquete).
+fn rasterize_svg(svg: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    let cache_dir = std.path.join(
+        std.path.join(std.path.join(home, ".cache"), "loon-launch"),
+        "icons",
+    )
+    let _ = try {
+        std.sys.Fs.make_dir_all(cache_dir.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    let parts = std.text.split(svg.clone(), "/")
+    let base = parts[parts.len() - 1u64].clone()
+    let stem_parts = std.text.split(base.clone(), ".")
+    let stem = if stem_parts.len() >= 1u64 { stem_parts[0u64].clone() } else { base.clone() }
+    let out_file = std.path.join(cache_dir, std.text.concat(stem, ".png"))
+    let exists: bool = try {
+        let st = std.sys.Fs.stat(out_file.clone())?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+    if exists {
+        return .Some(out_file)
+    }
+    let argv = Vec.new<str>()
+    argv.push("rsvg-convert".clone())
+    argv.push("-w".clone())
+    argv.push("96".clone())
+    argv.push("-h".clone())
+    argv.push("96".clone())
+    argv.push("-o".clone())
+    argv.push(out_file.clone())
+    argv.push(svg.clone())
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child = try {
+        std.sys.spawn_io(std.sys.argv_command(argv), opts)?
+    } catch {
+        _ => return .None
+    }
+    let _ = try {
+        child.wait()?
+    } catch {
+        _ => return .None
+    }
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(out_file.clone())?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+    if ok { .Some(out_file) } else { .None }
+}
+
+pub fn decode_icon(mut sh: ui.Window, path: str) -> Option<ui.ImageId> needs { std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost } {
+    let resolved: str = if path.ends_with(".svg") {
+        let .Some(png) = rasterize_svg(path.clone()) else { return .None }
+        png
+    } else {
+        path.clone()
+    }
+    let .Some(data) = read_file_opt(resolved.clone()) else { return .None }
     let pixels: Vec<u8> = []
     let hdr: Option<image.Header> = try {
         Option.Some(image.decode_into(data.view_of(), image.Caps.default(), mut pixels)?)
@@ -62,7 +132,7 @@ pub fn load_icon_images(
     mut sh: ui.Window,
     apps: [loon.core.models.Item],
     power: [loon.core.models.Item],
-) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let out = Map.new<str, ui.ImageId>()
     for item in apps {
         load_one(mut sh, mut out, item.icon.clone())
@@ -73,7 +143,7 @@ pub fn load_icon_images(
     out
 }
 
-priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     if icon.is_empty() {
         return
     }
@@ -91,7 +161,7 @@ priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) ne
 pub fn load_thumb_images(
     mut sh: ui.Window,
     items: [loon.core.models.Item],
-) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let out = Map.new<str, ui.ImageId>()
     for item in items {
         load_one(mut sh, mut out, item.icon.clone())

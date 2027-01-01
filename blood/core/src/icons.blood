@@ -28,6 +28,13 @@ pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
                 out.push(std.path.join(std.path.join(dir, category.clone()), file.clone()))
             }
         }
+        // SVG escalable (muchos temas solo traen scalable para algunas
+        // apps): la app lo rasteriza a PNG con rsvg-convert si existe.
+        let svg_file = std.text.concat(icon.clone(), ".svg")
+        for category in HICOLOR_CATEGORIES {
+            let dir = std.path.join(std.path.join(hicolor.clone(), "scalable"), category.clone())
+            out.push(std.path.join(dir, svg_file.clone()))
+        }
     }
     out
 }

@@ -183,6 +183,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         radii: .Some(ui.CornerRadii.new(6.0, 6.0, 0.0, 0.0))
         clip_children: true
     })
+    // Sin imagen de cabecera: fondo de la ventana (sin degradado propio).
+    let banner_default = v.style(ui.Style { bg: .Some(bg) })
     let grad_top = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
             from: ui.Color.srgb(31u8, 8u8, 61u8, 1.0)
@@ -237,10 +239,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let name_normal = v.style(ui.Style {
         color: .Some(text)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        text_trim: .Cap
     })
     let name_selected = v.style(ui.Style {
         color: .Some(bg)
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        text_trim: .Cap
     })
     // Lista: `listbox padding: 15px` de layout.rs; el derecho completa WIN_W.
     let well_style = v.style(ui.Style {
@@ -302,10 +306,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 if !s.banner_image.is_none() {
                     v.image("banner-img", ui.Size { w: 550.0, h: 112.0 }, s.banner_image)
                 } else {
-                    v.col("banner-fallback", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                        v.rect("grad-top", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: grad_top })
-                        v.rect("grad-bottom", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: grad_bottom })
-                    }
+                    v.rect("banner-default", ui.Box { w: .Fill, h: .Fill, style: banner_default })
                 }
                 v.col("search-layer", ui.Box {
                     w: .Fill
@@ -497,7 +498,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                                 h: .Fixed { pt: 20.0 }
                                                 style: name_clip
                                             }) { mut v =>
-                                                v.text("name", item.name.clone(), label_style)
+                                                v.text(
+                                                    "name",
+                                                    loon.core.filter.truncate_chars(
+                                                        item.name.clone(),
+                                                        if img.is_none() { 20u64 } else { 16u64 },
+                                                    ),
+                                                    label_style,
+                                                )
                                             }
                                         }
                                         if holding {

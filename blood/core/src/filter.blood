@@ -215,6 +215,31 @@ pub fn apply_text(text: str, inserted: str) -> str {
 }
 
 /// Borra el último carácter (respetando límites UTF-8).
+/// Recorta por caracteres agregando `…` si excede `max_chars` (equivalente
+/// visible al ellipsize de GTK: el nombre nunca salta a una segunda línea).
+pub fn truncate_chars(text: str, max_chars: u64) -> str {
+    let total_end = text.len()
+    let total = 0u64
+    let scan = total_end
+    while scan > 0u64 {
+        scan = std.text.char_start_before(text, scan)
+        total = total + 1u64
+    }
+    if total <= max_chars {
+        return text.clone()
+    }
+    let end = text.len()
+    let backs = total - max_chars
+    let n = 0u64
+    while n < backs {
+        end = std.text.char_start_before(text, end)
+        n = n + 1u64
+    }
+    let out = text[0..end].clone()
+    std.text.push(mut out, "…")
+    out
+}
+
 pub fn apply_backspace(text: str) -> str {
     if text.is_empty() {
         return ""

@@ -52,6 +52,30 @@ pub fn resolve_headers_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
             return .Some(d.clone())
         }
     }
+    // Relativo al ejecutable: al lanzar desde el store (sin profile),
+    // XDG_DATA_DIRS no incluye nuestro share/; <prefix>/share es la ruta.
+    let exe_opt: Option<str> = try {
+        Option.Some(std.sys.Fs.read_link("/proc/self/exe")?)
+    } catch {
+        _ => Option.None
+    }
+    if exe_opt is .Some(exe) {
+        let parts = std.text.split(exe.clone(), "/")
+        if parts.len() >= 2u64 {
+            let prefix = "".clone()
+            for i in 0..parts.len() - 1u64 {
+                std.text.push(mut prefix, "/")
+                std.text.push(mut prefix, parts[i].clone())
+            }
+            let cand = std.path.join(
+                std.path.join(prefix, "../share/loon-launch/headers"),
+                ".",
+            )
+            if dir_exists(cand.clone()) {
+                return .Some(cand)
+            }
+        }
+    }
     let candidates = loon.core.wallpapers.headers_src_dirs_from(
         std.sys.Env.var("XDG_DATA_HOME"),
         std.sys.Env.var("HOME"),

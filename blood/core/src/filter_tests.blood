@@ -203,3 +203,10 @@ test "apply_text_appends_committed_utf8_chunk" {
     assert loon.core.filter.text_change_cancels_hold("gh", loon.core.filter.apply_text("gh", "hola"))
     assert !loon.core.filter.text_change_cancels_hold("gh", loon.core.filter.apply_text("gh", ""))
 }
+
+test "truncate_chars_ellipsizes_by_characters" {
+    assert loon.core.filter.truncate_chars("htop", 16u64) == "htop"
+    assert loon.core.filter.truncate_chars("Epico Juego Largo", 5u64) == "Epico…"
+    assert loon.core.filter.truncate_chars("", 5u64) == ""
+    assert loon.core.filter.truncate_chars("áÉÍÓÚabcdef", 3u64) == "áÉÍ…"
+}
