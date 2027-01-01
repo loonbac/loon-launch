@@ -2,7 +2,7 @@
 # `default.nix` sigue siendo `packages.loon-launch` y `default`).
 #
 # Receta (patrón de PORT en `~/Proyectos/port/flake.nix:40-233`, que sigue en
-# 0.0.28) con el compilador Blood 0.0.29 fijado por tarball/hash oficial y
+# 0.0.28) con el compilador Blood 0.0.30 fijado por tarball/hash oficial y
 # el chroot con `unshare -Urm` para el sandbox de compilación de Blood.
 {
   lib,
@@ -26,11 +26,11 @@
 }:
 
 let
-  # Blood 0.0.29: mismo tarball y hash que el release oficial
+  # Blood 0.0.30: mismo tarball y hash que el release oficial
   # (sha256 hex 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083).
   bloodTool = fetchurl {
-    url = "https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-linux-x86_64.tar.gz";
-    hash = "sha256-m3lTfWCWdHl56h1j2SoUqs1KBBq44bTG6OdDKatCEIM=";
+    url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz";
+    hash = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
   };
 
   # El tarball trae un binario con intérprete GNU `/lib64/ld-linux-...`.
@@ -41,7 +41,7 @@ let
   # `unshare -Urm` en el sandbox (ver buildPhase).
   # (`blood/package.lock` de este repo tiene `deps: []`, así que no hace falta
   # la caché offline `bloodPkgCache` que sí usa PORT.)
-  bloodToolchain = runCommand "blood-0.0.29-linux-x86_64" { } ''
+  bloodToolchain = runCommand "blood-0.0.30-linux-x86_64" { } ''
     mkdir -p "$out"
     tar -xzf ${bloodTool} -C "$out"
     chmod +x "$out/blood" "$out/blood-dev"
