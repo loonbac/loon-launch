@@ -1,0 +1,292 @@
+//! Lógica pura del carrusel de fondos, espejo de `src/ui/carousel.rs`.
+//! Solo geometría/énfasis/click/animación: sin dibujar ni tocar UI.
+namespace loon.core.carousel
+
+pub const EXPANDED_W: f64 = 768.0
+pub const EXPANDED_H: f64 = 475.0
+pub const SLICE_W: f64 = 108.0
+pub const SLICE_H: f64 = 432.0
+pub const SLICE_SPACING: f64 = -30.0
+pub const SKEW: f64 = 28.0
+/// Tamaño de la textura de preview (`src/ui/carousel.rs:261-268`).
+pub const PREVIEW_W: u32 = 1152u32
+pub const PREVIEW_H: u32 = 712u32
+/// Ventana de ráfaga de pulsaciones (`src/ui/carousel.rs:154-158`).
+pub const RAPID_MS: u64 = 180u64
+
+@derive(Eq, Show, Copy)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+/// Cuatro esquinas del trapecio en el orden de `trapezoid_path`
+/// (`src/ui/carousel.rs:352-359`).
+@derive(Eq, Show, Copy)
+pub struct Quad {
+    pub tl: Point
+    pub tr: Point
+    pub br: Point
+    pub bl: Point
+}
+
+@derive(Eq, Show, Copy)
+pub struct Geometry {
+    pub index: i32
+    pub quad: Quad
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+    pub emphasis: f64
+    pub distance: f64
+}
+
+@derive(Eq, Copy)
+pub enum Direction {
+    Forward
+    Backward
+    Burst
+}
+
+@derive(Eq, Copy)
+pub enum PickResult {
+    Miss
+    Select(i32)
+    Confirm(i32)
+}
+
+/// `scale_w = clamp((w-150)/768, 0.56, 1)`, `scale_h = clamp((h-50)/475, 0.56, 1)`,
+/// `scale = min(scale_w, scale_h)` (`src/ui/carousel.rs:294-297`).
+pub fn scale_for(win_w: f64, win_h: f64) -> f64 {
+    let scale_w = std.f64.clamp((win_w - 150.0) / EXPANDED_W, 0.56, 1.0)
+    let scale_h = std.f64.clamp((win_h - 50.0) / EXPANDED_H, 0.56, 1.0)
+    std.f64.min(scale_w, scale_h)
+}
+
+/// Énfasis suavizado por distancia (`src/ui/carousel.rs:317-318`):
+/// `raw = clamp(1 - |distance|, 0, 1)`, `eased = raw*raw*(3 - 2*raw)`.
+pub fn emphasis(distance: f64) -> f64 {
+    let raw = std.f64.clamp(1.0 - std.f64.abs(distance), 0.0, 1.0)
+    raw * raw * (3.0 - 2.0 * raw)
+}
+
+/// `0.42 * (1 - emphasis)` (`src/ui/carousel.rs:333`).
+pub fn dim_alpha(e: f64) -> f64 {
+    0.42 * (1.0 - e)
+}
+
+/// `1.0 + 2.0 * emphasis` (`src/ui/carousel.rs:338`).
+pub fn border_width(e: f64) -> f64 {
+    1.0 + 2.0 * e
+}
+
+/// `0.28 + 0.72 * emphasis` (`src/ui/carousel.rs:339`).
+pub fn border_alpha(e: f64) -> f64 {
+    0.28 + 0.72 * e
+}
+
+priv fn lerp(from: f64, to: f64, progress: f64) -> f64 {
+    from + (to - from) * std.f64.clamp(progress, 0.0, 1.0)
+}
+
+priv fn skew_for(width: f64, height: f64) -> f64 {
+    std.f64.min(
+        SKEW * std.f64.max(width / EXPANDED_W, height / EXPANDED_H),
+        width * 0.28,
+    )
+}
+
+/// Geometrías completas en el orden de los índices; replica
+/// `carousel_geometries` de `src/ui/carousel.rs:285-347`.
+pub fn geometries_at(count: u64, position: f64, win_w: f64, win_h: f64) -> Vec<Geometry> {
+    let output: Vec<Geometry> = []
+    if count == 0u64 || win_w <= 0.0 || win_h <= 0.0 {
+        return output
+    }
+    let scale = scale_for(win_w, win_h)
+    let expanded_w = EXPANDED_W * scale
+    let expanded_h = EXPANDED_H * scale
+    let slice_w = SLICE_W * scale
+    let slice_h = SLICE_H * scale
+    let spacing = SLICE_SPACING * scale
+    let step = slice_w + spacing
+    let center_x = (win_w - expanded_w) / 2.0
+    let center_y = (win_h - expanded_h) / 2.0
+    let count_f = count.to_f64()
+    let wrapped_position = std.f64.rem_euclid(position, count_f)
+
+    for index in 0..count {
+        let rel0 = index.to_f64() - wrapped_position
+        let relative = if rel0 > count_f / 2.0 {
+            rel0 - count_f
+        } else if rel0 < -count_f / 2.0 {
+            rel0 + count_f
+        } else {
+            rel0
+        }
+        let eased = emphasis(relative)
+        let card_w = slice_w + (expanded_w - slice_w) * eased
+        let card_h = slice_h + (expanded_h - slice_h) * eased
+        let x = if relative <= -1.0 {
+            center_x + relative * step
+        } else if relative < 0.0 {
+            lerp(center_x - step, center_x, relative + 1.0)
+        } else if relative < 1.0 {
+            lerp(center_x, center_x + expanded_w + spacing, relative)
+        } else {
+            center_x + expanded_w + spacing + (relative - 1.0) * step
+        }
+        let y = center_y + (expanded_h - card_h) / 2.0
+        if x + card_w >= -2.0 && x <= win_w + 2.0 {
+            let skew = skew_for(card_w, card_h)
+            let quad = Quad {
+                tl: Point { x: x + skew, y: y }
+                tr: Point { x: x + card_w, y: y }
+                br: Point { x: x + card_w - skew, y: y + card_h }
+                bl: Point { x: x, y: y + card_h }
+            }
+            output.push(Geometry {
+                index: index.to_i32()
+                quad: quad
+                x: x
+                y: y
+                width: card_w
+                height: card_h
+                emphasis: eased
+                distance: std.f64.abs(relative)
+            })
+        }
+    }
+    output
+}
+
+/// Cuatro esquinas por item para la selección dada (equivalente a
+/// `geometry_for(count, selected, win_w, win_h) -> Vec<Quad>`).
+pub fn geometry_for(count: u64, selected: i32, win_w: f64, win_h: f64) -> Vec<Quad> {
+    let out: Vec<Quad> = []
+    let position = selected.to_f64()
+    for g in geometries_at(count, position, win_w, win_h) {
+        out.push(g.quad)
+    }
+    out
+}
+
+/// Pertenencia exacta al trapecio, réplica de `point_in_geometry`
+/// (`src/ui/carousel.rs:361-372`): interpola los lados izquierdo/derecho con
+/// la progresión vertical y la misma `skew` derivada del tamaño.
+pub fn point_in_quad(p: Point, q: Quad) -> bool {
+    let y = q.tl.y
+    let height = q.bl.y - q.tl.y
+    if p.y < y || p.y > y + height {
+        return false
+    }
+    let progress = (p.y - y) / std.f64.max(height, 1.0)
+    // Lado izquierdo: de tl (arriba) a bl (abajo); derecho: tr a br.
+    let left = q.tl.x + (q.bl.x - q.tl.x) * progress
+    let right = q.tr.x + (q.br.x - q.tr.x) * progress
+    p.x >= left && p.x <= right
+}
+
+/// Semántica de click de `GestureClick` (`src/ui/carousel.rs:227-246`):
+/// entre las geometrías que contienen el punto se elige la de menor
+/// `distance`; si es la seleccionada confirma, si es otra selecciona, y si
+/// ninguna contiene el punto no hace nada.
+pub fn pick_at(count: u64, selected: i32, p: Point, geoms: [Geometry]) -> PickResult {
+    let _ = count
+    let best: Option<Geometry> = .None
+    for g in geoms {
+        if point_in_quad(p, g.quad) {
+            match best {
+                .None => best = .Some(g)
+                .Some(b) => if g.distance < b.distance { best = .Some(g) }
+            }
+        }
+    }
+    match best {
+        .None => .Miss
+        .Some(hit) => if hit.index == selected {
+            .Confirm(hit.index)
+        } else {
+            .Select(hit.index)
+        }
+    }
+}
+
+/// `EaseOutCubic` de libadwaita: `1 - (1-t)^3` con t acotado a [0,1].
+pub fn ease_out_cubic(t: f64) -> f64 {
+    let u = std.f64.clamp(t, 0.0, 1.0)
+    let inv = 1.0 - u
+    1.0 - inv * inv * inv
+}
+
+/// Posición interpolada del `TimedAnimation` from->to con EaseOutCubic
+/// (`src/ui/carousel.rs:188-190`).
+pub fn interpolate_position(from: f64, to: f64, progress: f64) -> f64 {
+    from + (to - from) * ease_out_cubic(progress)
+}
+
+/// Clasificación del salto de selección (`src/ui/carousel.rs:149-157`):
+/// adyacente hacia delante, adyacente hacia atrás (con wrap) o salto (`Burst`).
+pub fn direction(previous_selected: i32, index: i32, count: u64) -> Direction {
+    if count == 0u64 {
+        return .Burst
+    }
+    let c = count.to_i32()
+    let next = rem_euclid_i32(previous_selected + 1, c)
+    let prev = rem_euclid_i32(previous_selected - 1, c)
+    if next == index {
+        .Forward
+    } else if prev == index {
+        .Backward
+    } else {
+        .Burst
+    }
+}
+
+priv fn rem_euclid_i32(a: i32, n: i32) -> i32 {
+    let r = a % n
+    if r < 0 { r + n } else { r }
+}
+
+/// Destino más cercano con wrap (`src/ui/carousel.rs:130-140`).
+pub fn nearest_destination(from: f64, index: i32, count: f64) -> f64 {
+    let current = std.f64.rem_euclid(from, count)
+    let delta0 = index.to_f64() - current
+    let delta = if delta0 > count / 2.0 {
+        delta0 - count
+    } else if delta0 < -count / 2.0 {
+        delta0 + count
+    } else {
+        delta0
+    }
+    from + delta
+}
+
+/// ¿La pulsación entra en ráfaga? (`src/ui/carousel.rs:154-160`):
+/// animación previa interrumpida o ≤180 ms desde la última navegación.
+pub fn is_rapid(interrupted: bool, since_last_ms: u64) -> bool {
+    interrupted || since_last_ms <= RAPID_MS
+}
+
+/// Contador de ráfaga acotado a 6 (`src/ui/carousel.rs:160-165`).
+pub fn next_burst(current_burst: u32, rapid: bool) -> u32 {
+    if rapid {
+        std.num.min(current_burst.saturating_add(1u32), 6u32)
+    } else {
+        0u32
+    }
+}
+
+/// `210 - burst*23` con mínimo 72 (`src/ui/carousel.rs:179`).
+pub fn burst_duration_ms(burst: u32) -> u32 {
+    std.num.max(210u32.saturating_sub(burst.saturating_mul(23u32)), 72u32)
+}
+
+/// Duración del timeline acotada a 65..210 ms (`src/ui/carousel.rs:180-183`).
+pub fn duration_ms(from: f64, to: f64, burst: u32) -> u32 {
+    let base = burst_duration_ms(burst)
+    let distance_factor = std.f64.clamp(std.f64.abs(to - from), 0.35, 1.0)
+    let raw = std.f64.round(base.to_f64() * distance_factor).to_u32()
+    std.num.clamp(raw, 65u32, 210u32)
+}
