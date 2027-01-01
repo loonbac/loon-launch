@@ -755,7 +755,7 @@ fn next_roll(prev: u64, now_ms: u64) -> u64 {
         .wrapping_add(1u64)) ^ (now_ms >> 3u64)
 }
 
-fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     let socket_path = loon.core.daemon.socket_path(runtime_dir.clone())
     loon_launch.daemon.remove_socket_quiet(socket_path.clone())
     let listener_opt = loon_launch.daemon.open_listener(socket_path.clone())
@@ -1001,7 +1001,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     0u8
 }
 
-fn run() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+fn run() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     let dir = loon_launch.daemon.runtime_dir()
     loon_launch.daemon.ensure_runtime_dir(dir.clone())
     let lock_path = loon.core.daemon.lock_path(dir.clone())
@@ -1020,6 +1020,6 @@ fn run() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, s
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     provide { ui.WindowHost } { provide { ui.WaylandHost } { run() } }
 }
