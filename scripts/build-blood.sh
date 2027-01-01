@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compila el spike Blood de loon-launch (`loon_launch.main`) con la toolchain
-# Blood 0.0.28 fijada por `blood/workspace.blood` (toolchains en
+# Blood 0.0.29 fijada por `blood/workspace.blood` (toolchains en
 # `$HOME/.blood/toolchains/`). Patrón mínimo tomado de PORT
 # (`~/Proyectos/port/scripts/build-blood.sh`), sin la parte de --export-rt.
 #
@@ -40,12 +40,12 @@ fi
 
 BLOOD_BIN="${BLOOD:-}"
 if [ -z "$BLOOD_BIN" ]; then
-  if [ -x "$HOME/.blood/toolchains/v0.0.28/blood" ]; then
-    BLOOD_BIN="$HOME/.blood/toolchains/v0.0.28/blood"
+  if [ -x "$HOME/.blood/toolchains/v0.0.29/blood" ]; then
+    BLOOD_BIN="$HOME/.blood/toolchains/v0.0.29/blood"
   elif command -v blood >/dev/null 2>&1; then
     BLOOD_BIN="$(command -v blood)"
   else
-    echo "blood 0.0.28 no encontrado; exporta BLOOD=/ruta/a/blood" >&2
+    echo "blood 0.0.29 no encontrado; exporta BLOOD=/ruta/a/blood" >&2
     exit 1
   fi
 fi
@@ -59,7 +59,7 @@ cp -a "$ROOT/blood" "$WORK/blood"
 chmod -R u+w "$WORK/blood"
 
 export HOME="${HOME:-$WORK}"
-export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.28}"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 export BLOOD_CC
 mkdir -p "$(dirname "$OUT")"
 TMP_OUT="$OUT.tmp.$$"

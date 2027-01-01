@@ -71,9 +71,9 @@ jobs:
 
       # ── Blood (T6b) — ADITIVO ────────────────────────────────────────────
       # No cambia ningún paso/artefacto Rust anterior: instala la toolchain
-      # Blood 0.0.28 (mismo tarball/hash que PORT y nix/blood-package.nix),
+      # Blood 0.0.29 (mismo tarball/hash que nix/blood-package.nix),
       # empaqueta el tarball Blood y el upload existente ya sube dist/*.tar.gz.
-      - name: Instalar toolchain Blood 0.0.28
+      - name: Instalar toolchain Blood 0.0.29
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -95,17 +95,17 @@ jobs:
             libbz2-1.0 libpng16-16t64 libbrotli1 libpcre2-8-0
           sudo ln -sf "$(command -v clang-20)" /usr/local/bin/clang
           sudo ln -sf "$(command -v ld.lld-20)" /usr/local/bin/ld.lld
-          mkdir -p "$HOME/.blood/toolchains/v0.0.28"
-          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/blood-0.0.28.tar.gz \
-            https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz
-          expected="$(printf '%s' 'ZyL0jsBAcBdZXAU5aCB3EyOFYHcQ8WV+N2aISmSDNls=' | base64 -d | od -An -tx1 | tr -d ' \n')"
-          actual="$(sha256sum /tmp/blood-0.0.28.tar.gz | cut -d' ' -f1)"
+          mkdir -p "$HOME/.blood/toolchains/v0.0.29"
+          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/blood-0.0.29.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-linux-x86_64.tar.gz
+          expected="$(printf '%s' 'm3lTfWCWdHl56h1j2SoUqs1KBBq44bTG6OdDKatCEIM=' | base64 -d | od -An -tx1 | tr -d ' \n')"
+          actual="$(sha256sum /tmp/blood-0.0.29.tar.gz | cut -d' ' -f1)"
           if [ "$actual" != "$expected" ]; then
             echo "::error::sha256 de Blood no coincide: $actual != $expected"
             exit 1
           fi
-          tar -xzf /tmp/blood-0.0.28.tar.gz -C "$HOME/.blood/toolchains/v0.0.28"
-          chmod +x "$HOME/.blood/toolchains/v0.0.28/blood" "$HOME/.blood/toolchains/v0.0.28/blood-dev"
+          tar -xzf /tmp/blood-0.0.29.tar.gz -C "$HOME/.blood/toolchains/v0.0.29"
+          chmod +x "$HOME/.blood/toolchains/v0.0.29/blood" "$HOME/.blood/toolchains/v0.0.29/blood-dev"
 
       - name: Paquete tarball portable Blood
         env:
