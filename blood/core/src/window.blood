@@ -89,18 +89,59 @@ pub fn fade_done(f: Fade, now_ms: u64) -> bool {
     }
 }
 
-// Stubs TDD (se implementan tras observar RED).
+/// Espejo de `parse_logical_size` de `src/ui/mod.rs`: busca la línea
+/// `Logical size: <W>x<H>` de `niri msg focused-output`.
 pub fn parse_logical_size(output: str) -> Option<(i32, i32)> {
-    let _ = output
+    for line in output.lines() {
+        let toks = std.text.split_whitespace(line)
+        for i in 0..toks.len() {
+            if toks[i] == "size:" && i + 1u64 < toks.len() {
+                let parts = std.text.split(toks[i + 1u64], "x")
+                if parts.len() != 2u64 {
+                    return .None
+                }
+                let w: u64 = try { std.num.parse_u64(parts[0u64])? } catch { _ => return .None }
+                let h: u64 = try { std.num.parse_u64(parts[1u64])? } catch { _ => return .None }
+                if w > 20000u64 || h > 20000u64 {
+                    return .None
+                }
+                return .Some((w.to_i32(), h.to_i32()))
+            }
+        }
+    }
     .None
 }
 
+/// Espejo de `wallpaper_window_id` de `src/ui/mod.rs`: bloque cuyo título
+/// es el selector y cuyo App ID es el de la app; devuelve su Window ID.
 pub fn niri_window_id(windows: str) -> Option<str> {
-    let _ = windows
+    for block in std.text.split(windows, "\n\n") {
+        if block.contains("Title: \"loon-wallpaper-picker\"")
+            && block.contains("App ID: \"dev.loonbac.loonlaunch\"") {
+            for line in block.lines() {
+                let toks = std.text.split_whitespace(line)
+                if toks.len() >= 3u64 && toks[0] == "Window" && toks[1] == "ID" {
+                    let parts = std.text.split(toks[2u64], ":")
+                    if parts.len() >= 1u64 && parts[0u64] != "" {
+                        return .Some(parts[0u64].clone())
+                    }
+                }
+            }
+            return .None
+        }
+    }
     .None
 }
 
+/// argv espejo de `center_wallpaper_window` (`src/ui/mod.rs`):
+/// `niri msg action center-window --id <id>`.
 pub fn center_window_argv(id: str) -> Vec<str> {
-    let _ = id
-    Vec.new<str>()
+    let argv = Vec.new<str>()
+    argv.push("niri".clone())
+    argv.push("msg".clone())
+    argv.push("action".clone())
+    argv.push("center-window".clone())
+    argv.push("--id".clone())
+    argv.push(id.clone())
+    argv
 }

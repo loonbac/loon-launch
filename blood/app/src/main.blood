@@ -7,6 +7,7 @@ namespace loon_launch
 
 /// Tamaño de la pantalla principal: espejo de `src/ui/layout.rs`
 /// (`WIN_W = 550`; `WIN_H = BANNER_H 112 + WELL_H 260 = 372`).
+pub const CENTER_SHELL: str = "id=$$(niri msg windows | awk 'BEGIN{RS=\"\"} /Title: \"loon-wallpaper-picker\"/{gsub(/:/,\"\",$$3); print $$3; exit}'); if [ -n \"$$id\" ]; then niri msg action center-window --id \"$$id\"; fi"
 pub const WIDTH: f32 = 550.0
 pub const HEIGHT: f32 = 372.0
 
@@ -162,7 +163,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
     // Ventana: `window.loon-launch` de styles.rs (fondo @background, radio 6).
     let root = v.style(ui.Style {
-        bg: .Some(bg)
+        bg: if s.screen.wallpaper_mode { .None } else { .Some(bg) }
         radius: 6.0
         clip_children: true
     })
@@ -741,6 +742,11 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
     // solicitud pendiente para aplicarlo cuando la declaración ya tenga el nodo.
     let applied_wallpaper_mode = state.screen.wallpaper_mode
     let pending_focus = false
+    // Ciclo de ventana (T3.2f2a): tamaño/título aplicados por modo y
+    // centrado niri programado a 120/260 ms al entrar a fondos.
+    let size_mode = -1i32
+    let center_due_1 = 0u64
+    let center_due_2 = 0u64
     // Poll barato del acento vivo (>=250 ms): contenido/mtime de accent.txt.
     let accent_path_opt: Option<str> = match std.sys.Env.var("HOME") {
         .Some(home) => .Some(loon_launch.palette.accent_path(home))
@@ -845,6 +851,16 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             }
             scene.invalidate()
         }
+        // 5b) Centrado del selector tras el resize (120/260 ms tras entrar
+        // a fondos, como schedule_center_window en Rust): por título.
+        if center_due_1 != 0u64 && now >= center_due_1 {
+            center_due_1 = 0u64
+            let _ = loon_launch.launch.spawn_exec(CENTER_SHELL)
+        }
+        if center_due_2 != 0u64 && now >= center_due_2 {
+            center_due_2 = 0u64
+            let _ = loon_launch.launch.spawn_exec(CENTER_SHELL)
+        }
         // 6) Frame y presentación.
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || scene.wants_frame() {
@@ -858,6 +874,27 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             && (pending_focus || state.screen.wallpaper_mode != applied_wallpaper_mode) {
             pending_focus = false
             applied_wallpaper_mode = state.screen.wallpaper_mode
+            let want_mode: i32 = if state.screen.wallpaper_mode { 1 } else { 0 }
+            if size_mode != want_mode {
+                size_mode = want_mode
+                if state.screen.wallpaper_mode {
+                    let (wp_w, wp_h) = match sh.window_display() {
+                        .Some(dm) => {
+                            let fa = std.simd.f32x4.to_array(dm.frame)
+                            loon.core.window.wallpaper_window_size(fa[2u64].to_i32(), fa[3u64].to_i32())
+                        }
+                        .None => (loon.core.window.WP_WIN_W, loon.core.window.WP_WIN_H)
+                    }
+                    sh.set_logical_size(wp_w.to_u32(), wp_h.to_u32())
+                    let _ = sh.set_title(loon.core.window.TITLE_WALLPAPERS)
+                    center_due_1 = now + loon.core.window.CENTER_DELAY_1_MS
+                    center_due_2 = now + loon.core.window.CENTER_DELAY_2_MS
+                } else {
+                    sh.set_logical_size(loon.core.grid.WIN_W.to_u32(), loon.core.grid.WIN_H.to_u32())
+                    let _ = sh.set_title(loon.core.window.TITLE_APPS)
+                }
+                scene.invalidate()
+            }
             let target = if state.screen.wallpaper_mode {
                 ui.key("root").child("items")
             } else {
