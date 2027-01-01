@@ -61,6 +61,18 @@ pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
                 svg_file.clone(),
             ))
             out.push(std.path.join(
+                std.path.join(std.path.join(tdir.clone(), "actions"), "22"),
+                tsym_file.clone(),
+            ))
+            out.push(std.path.join(
+                std.path.join(std.path.join(tdir.clone(), "actions"), "22"),
+                svg_file.clone(),
+            ))
+            out.push(std.path.join(
+                std.path.join(std.path.join(tdir.clone(), "scalable/actions"), "."),
+                tsym_file.clone(),
+            ))
+            out.push(std.path.join(
                 std.path.join(std.path.join(tdir.clone(), "scalable"), "apps"),
                 svg_file.clone(),
             ))
