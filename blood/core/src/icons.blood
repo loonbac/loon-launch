@@ -7,7 +7,9 @@ pub fn icon_roots_from(data_home: Option<str>, home: Option<str>, data_dirs: Opt
 }
 
 pub const HICOLOR_SIZES: [str; 8] = ["48x48", "64x64", "32x32", "128x128", "96x96", "24x24", "16x16", "256x256"]
-pub const HICOLOR_CATEGORIES: [str; 6] = ["apps", "mimetypes", "places", "devices", "status", "categories"]
+pub const HICOLOR_CATEGORIES: [str; 7] = ["apps", "mimetypes", "places", "devices", "status", "categories", "actions"]
+
+pub const SYMBOLIC_CATEGORIES: [str; 2] = ["actions", "status"]
 
 pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
     let out: Vec<str> = []
@@ -34,6 +36,13 @@ pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
         for category in HICOLOR_CATEGORIES {
             let dir = std.path.join(std.path.join(hicolor.clone(), "scalable"), category.clone())
             out.push(std.path.join(dir, svg_file.clone()))
+        }
+        // Simbólicos del tema (`<icon>-symbolic.svg`, p.ej. las acciones
+        // de poder del sistema); se rasterizan igual que el resto de SVG.
+        let sym_file = std.text.concat(icon.clone(), "-symbolic.svg")
+        for category in SYMBOLIC_CATEGORIES {
+            let dir = std.path.join(std.path.join(hicolor.clone(), "symbolic"), category.clone())
+            out.push(std.path.join(dir, sym_file.clone()))
         }
     }
     out
