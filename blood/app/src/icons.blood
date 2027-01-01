@@ -15,7 +15,7 @@ priv fn read_file_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
 
 /// Ruta del PNG del icono: absoluta si el `.desktop` la dio así; si es un
 /// nombre de tema se prueban `pixmaps/<icon>.png` y `hicolor/<size>/<cat>`.
-pub fn resolve_icon_path(icon: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+pub fn resolve_icon_path(icon: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if icon.is_empty() {
         return .None
     }
@@ -25,13 +25,11 @@ pub fn resolve_icon_path(icon: str) -> Option<str> needs { std.sys.Env, std.sys.
         std.sys.Env.var("XDG_DATA_DIRS"),
     )
     for path in loon.core.icons.icon_candidates(icon.clone(), roots.clone()) {
-        let ok: bool = try {
-            let st = std.sys.Fs.stat(path.clone())?
-            st.kind is .File
-        } catch {
-            _ => false
-        }
-        if ok {
+        // Existencia por lectura real: Fs.stat no ve los archivos bajo
+        // /run/current-system/sw (symlink al store) en este runtime
+        // (probe blood9: stat ok=0 sobre un PNG existente); leer 1 vez
+        // es lo que el decode necesita a continuación de todos modos.
+        if read_file_opt(path.clone()) is .Some(_) {
             return .Some(path.clone())
         }
     }
@@ -132,7 +130,7 @@ pub fn load_icon_images(
     mut sh: ui.Window,
     apps: [loon.core.models.Item],
     power: [loon.core.models.Item],
-) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     let out = Map.new<str, ui.ImageId>()
     for item in apps {
         load_one(mut sh, mut out, item.icon.clone())
@@ -143,7 +141,7 @@ pub fn load_icon_images(
     out
 }
 
-priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     if icon.is_empty() {
         return
     }
@@ -151,9 +149,18 @@ priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) ne
         return
     }
     let path_opt = resolve_icon_path(icon.clone())
-    let .Some(path) = path_opt else { return }
-    let id_opt = decode_icon(mut sh, path)
-    let .Some(id) = id_opt else { return }
+    let .Some(path) = path_opt else {
+        std.sys.Stdio.eprintln(std.text.concat("loon-launch: icono sin resolver: ", icon.clone()))
+        return
+    }
+    let id_opt = decode_icon(mut sh, path.clone())
+    let .Some(id) = id_opt else {
+        std.sys.Stdio.eprintln(std.text.concat(
+            std.text.concat("loon-launch: icono sin decodificar: ", icon.clone()),
+            std.text.concat(" -> ", path.clone()),
+        ))
+        return
+    }
     out.insert(icon.clone(), move id)
 }
 
@@ -161,7 +168,7 @@ priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) ne
 pub fn load_thumb_images(
     mut sh: ui.Window,
     items: [loon.core.models.Item],
-) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     let out = Map.new<str, ui.ImageId>()
     for item in items {
         load_one(mut sh, mut out, item.icon.clone())
