@@ -13,6 +13,10 @@
 name: CI (Blood)
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_call:
     inputs:
       ref:

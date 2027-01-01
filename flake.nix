@@ -13,15 +13,13 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      loon-launch = pkgs.callPackage ./default.nix { };
-      # Paquete Blood: desde el corte T7 es el `default` (y el que usa el
-      # módulo NixOS). El paquete Rust `loon-launch` queda disponible hasta
-      # retirar el árbol Rust en el mismo corte.
+      # Paquete Blood: es el `default` y el que usa el módulo NixOS
+      # (corte T7: el árbol Rust/GTK se retiró).
       loon-launch-blood = pkgs.callPackage ./nix/blood-package.nix { };
     in
     {
       packages.${system} = {
-        inherit loon-launch loon-launch-blood;
+        inherit loon-launch-blood;
         default = loon-launch-blood;
       };
 
@@ -34,7 +32,7 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        inputsFrom = [ loon-launch ];
+        inputsFrom = [ loon-launch-blood ];
       };
 
       # Instalación por nombre en NixOS, sin overlay ni specialArgs:
