@@ -1,0 +1,7 @@
+//! Pure core logic of loon-launch in Blood: models, `.desktop` parsing,
+//! filtering/navigation and power actions. No UI, no process execution.
+//! Reference: src/models.rs, src/apps.rs, src/filter.rs, src/power.rs.
+
+Package {
+    name: "loon_core"
+}

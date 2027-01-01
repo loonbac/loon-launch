@@ -1,0 +1,123 @@
+//! Adaptador de instancia única e IPC local del daemon. Toda la lógica pura
+//! (protocolo, rutas y visibilidad) vive en `loon.core.daemon`; aquí solo se
+//! conecta con los servicios reales de std: lockfile cooperativo
+//! (`std.sys.Fs.try_lock_path`, centinela hermano `.loon-launch.lock`), socket
+//! Unix (`std.sys.Unix.listen/connect/accept`) y envío de una línea.
+namespace loon_launch.daemon
+
+/// Directorio de runtime resuelto desde el entorno actual.
+pub fn runtime_dir() -> str needs { std.sys.Env } {
+    loon.core.daemon.runtime_dir_from(
+        std.sys.Env.var("XDG_RUNTIME_DIR"),
+        std.sys.Env.var("HOME"),
+    )
+}
+
+pub fn ensure_runtime_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Ignora `NotFound`: limpia un socket de una primaria anterior muerta.
+pub fn remove_socket_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path.clone())?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Abre el listener Unix en `path` y lo deja no bloqueante para el accept por
+/// vuelta del loop de la UI. `.None` si no se pudo enlazar.
+pub fn open_listener(path: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net } {
+    let listener_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Unix.listen(path.clone(), 16i32)?)
+    } catch {
+        _ => .None
+    }
+    let .Some(listener) = listener_opt else { return .None }
+    let nb_ok: bool = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        true
+    } catch {
+        _ => false
+    }
+    if !nb_ok {
+        std.sys.Net.close_quiet(move listener)
+        return .None
+    }
+    .Some(listener)
+}
+
+fn read_request(move client: std.os.Fd) -> Option<loon.core.daemon.Request> needs { std.sys.Net } {
+    defer std.sys.Net.close_quiet(move client)
+    let buf = std.bytes.Bytes.with_capacity(64u64)
+    let got: u64 = try {
+        std.sys.Net.recv_upto(client, mut buf, 64u64)?
+    } catch {
+        _ => 0u64
+    }
+    if got == 0u64 {
+        return .None
+    }
+    let text: Option<str> = try {
+        .Some(buf.to_str()?)
+    } catch {
+        _ => .None
+    }
+    let .Some(payload) = text else { return .None }
+    loon.core.daemon.decode_request(payload)
+}
+
+/// Acepta y decodifica a lo sumo una conexión pendiente; `.None` cuando el
+/// backlog está vacío (`WouldBlock`) o el mensaje no es válido.
+pub fn next_request(listener: std.os.Fd) -> Option<loon.core.daemon.Request> needs { std.sys.Unix, std.sys.Net } {
+    let client_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Unix.accept(listener)?)
+    } catch {
+        _ => .None
+    }
+    let .Some(client) = client_opt else { return .None }
+    read_request(move client)
+}
+
+fn write_request(move client: std.os.Fd, payload: str) -> bool needs { std.sys.Net } {
+    defer std.sys.Net.close_quiet(move client)
+    let bytes = std.bytes.Bytes.with_capacity(64u64)
+    bytes.push_str(payload.clone())
+    try {
+        std.sys.Net.send(client, bytes.view_of())?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Segunda invocación: conecta al socket de la primaria y envía la orden.
+/// Reintenta brevemente por la carrera entre adquirir el lock y enlazar el
+/// socket; si no hay socket disponible devuelve `false`.
+pub fn send_request(path: str, req: loon.core.daemon.Request) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let payload = loon.core.daemon.encode_request(req)
+    let attempts = 0u64
+    while attempts < 50u64 {
+        let fd_opt: Option<std.os.Fd> = try {
+            .Some(std.sys.Unix.connect(path.clone())?)
+        } catch {
+            _ => .None
+        }
+        match fd_opt {
+            .Some(fd) => return write_request(move fd, payload.clone())
+            .None => ()
+        }
+        attempts += 1u64
+        if attempts < 50u64 {
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+    false
+}

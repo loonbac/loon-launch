@@ -1,17 +1,19 @@
 # loon-launch
 
-App launcher Wayland para [niri](https://github.com/YaLTeR/niri), escrito en Rust
-con GTK4 + libadwaita. Lista las aplicaciones instaladas, filtra al escribir,
-navega con el teclado y ofrece acciones de poder con el prefijo `>`. Incluye un
-selector de fondos de pantalla con miniaturas reales.
+App launcher Wayland para [niri](https://github.com/YaLTeR/niri), escrito en
+[Blood](https://blood-lang.org) con su toolkit `pkg/ui` (sin GTK). Lista las
+aplicaciones instaladas, filtra al escribir, navega con el teclado y ofrece
+acciones de poder con el prefijo `>`. Incluye un selector de fondos de
+pantalla con miniaturas reales.
 
 Vive en su propio repositorio y se consume desde
 [`loon-flakes`](https://github.com/loonbac/loon-flakes) como input de flake.
 
 ## Instalación
 
-Dependencias del sistema: GTK4 y libadwaita. La `gtk4-layer-shell` viaja
-vendida dentro de los paquetes, así que no hace falta instalarla.
+Dependencias del sistema: ninguna obligatoria. El binario Blood trae sus
+librerías (Wayland, wgpu, fuentes) en `lib/`; solo `ffmpeg` es opcional para
+las miniaturas de vídeo que no estén en caché.
 
 ### NixOS (recomendado)
 
@@ -43,33 +45,20 @@ En cualquier otra distro con Nix:
 
 ### Arch y otras distribuciones (tarball portable)
 
-Descarga `loon-launch-<version>-x86_64-linux.tar.gz` de la última
+Descarga `loon-launch-blood-<version>-x86_64-linux.tar.gz` de la última
 [release](https://github.com/loonbac/loon-launch/releases), descomprime y sigue
 las instrucciones de `INSTALL.txt`:
 
 ```bash
-sudo pacman -S gtk4 libadwaita     # opcional: ffmpeg, para miniaturas de vídeo
-tar -xzf loon-launch-*-x86_64-linux.tar.gz
-less loon-launch-*/INSTALL.txt
-sudo cp -a loon-launch-*/bin loon-launch-*/lib loon-launch-*/share /usr/local/
+# opcional: ffmpeg, para miniaturas de vídeo
+tar -xzf loon-launch-blood-*-x86_64-linux.tar.gz
+less loon-launch-blood-*/INSTALL.txt
+sudo cp -a loon-launch-blood-*/bin loon-launch-blood-*/lib loon-launch-blood-*/share /usr/local/
 loon-launch
 ```
 
-### Debian / Ubuntu (.deb)
-
-```bash
-sudo apt install ./loon-launch-<version>.deb
-```
-
-### Fedora (.rpm)
-
-```bash
-sudo dnf install ./loon-launch-<version>.rpm
-```
-
-Ambos paquetes dejan el binario en `/usr/bin`, la entrada `.desktop` y las
-cabeceras en las rutas del sistema. Se compilan contra glibc 2.36, así que
-funcionan en Debian 12+, Ubuntu 22.04+ y Fedora 36+.
+Desde la versión Blood (0.2.0) la release publica solo el tarball portable
+y el paquete Nix (también en la caché `loon-flakes`); ya no hay `.deb`/`.rpm`.
 
 ## Uso
 
@@ -93,30 +82,30 @@ imágenes que trae la app (sección "Mis fondos"); suelta ahí imágenes o video
 ## Arquitectura
 
 El proceso es un daemon persistente: arranca oculto con la sesión y el atajo
-alterna su visibilidad mediante la instancia única de `GtkApplication`, así que
-abre al instante. La lista de apps se recarga en cada apertura, de modo que una
-app instalada aparece sin reiniciar nada.
+alterna su visibilidad mediante la instancia única con lockfile y socket Unix,
+así que abre al instante. La lista de apps se recarga en cada apertura, de modo
+que una app instalada aparece sin reiniciar nada.
 
 | Archivo | Responsabilidad |
 | --- | --- |
-| `src/main.rs` | Arranque, instancia única, ciclo de presentación |
-| `src/apps.rs` | Descubrimiento de `.desktop` |
-| `src/filter.rs` | Filtrado y modos de búsqueda (`>`, fondos) |
-| `src/wallpapers.rs` | Listado de fondos y miniaturas |
-| `src/models.rs` | Modelo de ítem y acciones |
-| `src/ui/` | Ventana, banner, grid, carrusel y estilos |
+| `blood/app/src/main.blood` | Arranque, daemon IPC, ventana y ciclo de presentación |
+| `blood/core/src/apps.blood` | Descubrimiento de `.desktop` y acciones de poder |
+| `blood/core/src/filter.blood` | Filtrado, navegación y hold |
+| `blood/core/src/wallpapers.blood` | Listado de fondos y miniaturas |
+| `blood/core/src/models.blood` | Modelo de ítem y acciones |
+| `blood/app/src/` | UI: banner, grid, carrusel, paleta e iconos |
 
 ## Desarrollo
 
 ```bash
-nix develop --command cargo test     # tests
-nix develop --command cargo check    # compilación
-nix build                            # paquete completo (incluye checkPhase)
-nix run                              # ejecutar
+cd blood && blood check              # validación del workspace Blood
+cd blood && blood test               # tests del core
+nix build                            # paquete Blood completo
+nix run                              # ejecutar (probe gráfico en tu sesión)
 ```
 
-`cargo test` necesita las librerías nativas en `PKG_CONFIG_PATH`; por eso se usa
-`nix develop` y no el `cargo` del PATH.
+Necesitas la toolchain Blood fijada en `blood/workspace.blood`
+(`~/.blood/toolchains/<versión>/` o `BLOOD_TOOLCHAIN=local`).
 
 ## Integración
 

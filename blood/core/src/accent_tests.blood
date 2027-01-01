@@ -1,0 +1,25 @@
+namespace loon.core.accent_tests
+
+test "poll_due_uses_250ms_cadence" {
+    assert loon.core.accent.POLL_MS == 250u64
+    assert !loon.core.accent.poll_due(1000u64, 1249u64)
+    assert loon.core.accent.poll_due(1000u64, 1250u64)
+    assert loon.core.accent.poll_due(1000u64, 1400u64)
+    assert !loon.core.accent.poll_due(2000u64, 2000u64)
+}
+
+test "reload_needed_only_when_accent_value_changes" {
+    assert !loon.core.accent.reload_needed(.None, .None)
+    assert !loon.core.accent.reload_needed(.Some(0x112233u32), .Some(0x112233u32))
+    assert loon.core.accent.reload_needed(.None, .Some(0x112233u32))
+    assert loon.core.accent.reload_needed(.Some(0x112233u32), .None)
+    assert loon.core.accent.reload_needed(.Some(0x112233u32), .Some(0x445566u32))
+}
+
+test "mtime_changed_ignores_equal_and_zero_but_detects_rewrite" {
+    assert !loon.core.accent.mtime_changed(100i64, 100i64)
+    assert !loon.core.accent.mtime_changed(0i64, 0i64)
+    assert loon.core.accent.mtime_changed(0i64, 100i64)
+    assert loon.core.accent.mtime_changed(100i64, 200i64)
+    assert loon.core.accent.mtime_changed(200i64, 100i64)
+}

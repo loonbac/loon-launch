@@ -1,0 +1,200 @@
+//! Estado puro de la UI del launcher: búsqueda, lista filtrada, selección y
+//! hold-to-confirm. Toda la lógica de filtrado/navegación/umbral vive en
+//! `loon_core`; aquí solo se mantiene el estado de pantalla y se delega.
+namespace loon_launch.state
+
+pub struct Screen {
+    pub query: str = ""
+    pub all_apps: Vec<loon.core.models.Item> = []
+    pub power: Vec<loon.core.models.Item> = []
+    pub wallpapers: Vec<loon.core.models.Item> = []
+    pub shown: Vec<loon.core.models.Item> = []
+    pub selected: i32 = -1
+    /// Modo fondos: estado explícito de la UI, nunca se deduce de la query.
+    pub wallpaper_mode: bool = false
+    /// `true` muestra estáticos (imágenes); `false` animados (videos).
+    pub wallpaper_static: bool = false
+}
+
+/// Recalcula la lista visible según el modo y normaliza la selección como
+/// `GridRefs::repopulate` de Rust.
+pub fn Screen.repopulate(mut s: Screen) {
+    if s.wallpaper_mode {
+        s.shown = loon.core.filter.filter_items(
+            [],
+            [],
+            s.wallpapers,
+            s.query.clone(),
+            .Wallpapers { static_only: s.wallpaper_static },
+        )
+    } else {
+        let wallpapers: Vec<loon.core.models.Item> = []
+        s.shown = loon.core.filter.filter_items(
+            s.all_apps,
+            s.power,
+            wallpapers,
+            s.query.clone(),
+            .Apps,
+        )
+    }
+    s.selected = loon.core.filter.normalize_selection(s.selected, s.shown.len())
+}
+
+/// Carga apps + acciones de poder + fondos y repuebla la lista.
+pub fn Screen.load(
+    mut s: Screen,
+    apps: Vec<loon.core.models.Item>,
+    power: Vec<loon.core.models.Item>,
+    wallpapers: Vec<loon.core.models.Item>,
+) {
+    s.all_apps = apps.clone()
+    s.power = power.clone()
+    s.wallpapers = wallpapers.clone()
+    s.repopulate()
+}
+
+/// Refresco al presentar (espejo de `present_and_focus` de `src/ui/mod.rs:342-354`):
+/// recarga apps/poder/fondos y repuebla el grid con la query vacía como
+/// `present_and_focus` + `banner.entry.set_text("")`; el modo lo fija el
+/// llamador con `enter_apps_mode`/`enter_wallpaper_mode` (en fondos arranca
+/// en animados y selección 0; en apps conserva la selección si sigue válida,
+/// porque `normalize_selection` la mantiene). No toca `pinned_accent`, tema ni
+/// iconos.
+pub fn Screen.refresh_on_present(
+    mut s: Screen,
+    apps: Vec<loon.core.models.Item>,
+    power: Vec<loon.core.models.Item>,
+    wallpapers: Vec<loon.core.models.Item>,
+) {
+    s.all_apps = apps.clone()
+    s.power = power.clone()
+    s.wallpapers = wallpapers.clone()
+    s.query = ""
+    s.repopulate()
+}
+
+/// Entra al selector de fondos (acción `wallpaper-mode`): arranca en animados,
+/// limpia la query y repuebla (equivalente a abrir en modo fondos en Rust).
+pub fn Screen.enter_wallpaper_mode(mut s: Screen) {
+    s.wallpaper_mode = true
+    s.wallpaper_static = false
+    s.query = ""
+    s.selected = 0
+    s.repopulate()
+}
+
+/// Vuelve al modo apps al reabrir el daemon sin argumento `wallpapers`
+/// (equivalente a `apply_chrome(..., false)` + `set_wallpaper_mode(false, false)`
+/// y query limpia de `present_and_focus` en `src/ui/mod.rs:339-420`).
+pub fn Screen.enter_apps_mode(mut s: Screen) {
+    s.wallpaper_mode = false
+    s.wallpaper_static = false
+    s.query = ""
+    s.repopulate()
+}
+
+/// Tab en modo fondos: alterna animados/estáticos, limpia query y vuelve a 0,
+/// como `keys.rs` (`set_wallpaper_mode(true, show_static)` + repopulate).
+pub fn Screen.toggle_wallpaper_kind(mut s: Screen) {
+    if !s.wallpaper_mode {
+        return
+    }
+    s.wallpaper_static = !s.wallpaper_static
+    s.query = ""
+    s.selected = 0
+    s.repopulate()
+}
+
+/// Cambia el texto de búsqueda y re-filtra.
+pub fn Screen.set_query(mut s: Screen, query: str) {
+    s.query = query.clone()
+    s.repopulate()
+}
+
+/// Mueve la selección con las 4 flechas: en modo fondos el carrusel con wrap
+/// lineal `±1` (keys.rs), en apps la navegación 2D `move_sel_grid` con las
+/// posiciones (fila, col) del grid 3x5 column-major y sin wrap.
+pub fn Screen.move_dir(mut s: Screen, drow: i32, dcol: i32) {
+    if s.wallpaper_mode {
+        let delta = if drow != 0 { drow } else { dcol }
+        s.selected = loon.core.filter.move_selection_wrap(s.selected, delta, s.shown.len())
+    } else {
+        let positions = loon.core.grid.positions_for(s.shown)
+        s.selected = loon.core.filter.move_sel_grid(s.selected, drow, dcol, positions)
+    }
+}
+
+/// Item seleccionado actual, o `.None` si la lista está vacía o el índice
+/// quedó fuera de rango.
+pub fn Screen.selected_item(s: Screen) -> Option<loon.core.models.Item> {
+    if s.selected < 0 || s.selected.to_u64() >= s.shown.len() {
+        return .None
+    }
+    .Some(s.shown[s.selected.to_u64()].clone())
+}
+
+/// Estado explícito de la pulsación sostenida de Enter sobre una acción que
+/// exige hold (`requires_hold`). `started_ns` es el reloj monotónico de inicio.
+@derive(Copy, Eq)
+pub enum HoldState {
+    Idle
+    /// `bar_index` es el índice seleccionado que pintó el ticker en su último
+    /// tick (16 ms), como `set_hold_progress(*sel.borrow(), ...)` de
+    /// `src/ui/keys.rs:199-213`; al armarse el ticker para y queda congelado
+    /// hasta que soltar limpia todo (`finish_hold`).
+    Holding { started_ns: u64, elapsed_ms: u64, bar_index: i32 }
+}
+
+fn elapsed_ms_since(started_ns: u64, now_ns: u64) -> u64 {
+    if now_ns > started_ns {
+        (now_ns - started_ns) / 1_000_000u64
+    } else {
+        0u64
+    }
+}
+
+pub fn hold_begin(now_ns: u64, bar_index: i32) -> HoldState {
+    HoldState.Holding { started_ns: now_ns, elapsed_ms: 0u64, bar_index: bar_index }
+}
+
+pub fn hold_advance(h: HoldState, now_ns: u64, bar_index: i32) -> HoldState {
+    match h {
+        .Idle => .Idle
+        .Holding { started_ns, .. } => .Holding {
+            started_ns: started_ns
+            elapsed_ms: elapsed_ms_since(started_ns, now_ns)
+            bar_index: bar_index
+        }
+    }
+}
+
+pub fn hold_release_armed(h: HoldState, now_ns: u64) -> bool {
+    match h {
+        .Idle => false
+        .Holding { started_ns, .. } => {
+            loon.core.filter.hold_is_armed(elapsed_ms_since(started_ns, now_ns))
+        }
+    }
+}
+
+pub fn hold_progress(h: HoldState) -> f64 {
+    match h {
+        .Idle => 0.0
+        .Holding { elapsed_ms, .. } => loon.core.filter.hold_progress(elapsed_ms)
+    }
+}
+
+/// Índice de la tarjeta que lleva la barra de hold (-1 si no hay hold).
+pub fn hold_bar_index(h: HoldState) -> i32 {
+    match h {
+        .Idle => -1
+        .Holding { bar_index, .. } => bar_index
+    }
+}
+
+pub fn hold_is_active(h: HoldState) -> bool {
+    match h {
+        .Idle => false
+        .Holding { .. } => true
+    }
+}

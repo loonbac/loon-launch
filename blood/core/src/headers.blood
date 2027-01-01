@@ -1,0 +1,220 @@
+//! Catálogo de cabeceras por tono (espejo de `src/ui/headers.rs`): parseo del
+//! índice `index.tsv`, tono del acento, candidatas dentro de ±30° circular,
+//! elección reproducible por `roll` y rotación sobre todo el catálogo para
+//! probar la siguiente si una imagen no decodifica.
+namespace loon.core.headers
+
+pub const HUE_WINDOW: f64 = 30.0
+
+pub struct Header {
+    pub file: str
+    pub hue: f64
+}
+
+pub fn parse_index(text: str) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for raw in text.lines() {
+        let line = std.text.trim(raw)
+        if line.is_empty() || std.text.starts_with(line.clone(), "#") {
+            continue
+        }
+        let fields = std.text.split(line.clone(), "\t")
+        if fields.len() != 4u64 {
+            continue
+        }
+        let file = std.text.trim(fields[0].clone())
+        if file.is_empty() {
+            continue
+        }
+        let hue: Option<f64> = try {
+            Option.Some(std.num.parse_f64(std.text.trim(fields[1].clone()))?)
+        } catch {
+            _ => Option.None
+        }
+        let .Some(h) = hue else { continue }
+        if h < 0.0 || h > 360.0 {
+            continue
+        }
+        out.push(Header { file: file.clone(), hue: h })
+    }
+    out
+}
+
+priv fn hex_val(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some((b - 48u8).to_u32())
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some((b - 55u8).to_u32())
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some((b - 87u8).to_u32())
+    }
+    .None
+}
+
+pub fn hue_of(hex: str) -> Option<f64> {
+    let s = std.text.trim(hex)
+    if !std.text.starts_with(s.clone(), "#") {
+        return .None
+    }
+    let digits = s[1u64..s.len()].clone()
+    if digits.len() != 6u64 {
+        return .None
+    }
+    let bs = std.bytes.of_str(digits.clone())
+    let r = hex_val(bs[0u64]) ?? 0u32
+    let r_ok = hex_val(bs[0u64]) is .Some(_)
+    let g = hex_val(bs[2u64]) ?? 0u32
+    let g_ok = hex_val(bs[2u64]) is .Some(_)
+    let b = hex_val(bs[4u64]) ?? 0u32
+    let b_ok = hex_val(bs[4u64]) is .Some(_)
+    let ok = r_ok && g_ok && b_ok
+        && hex_val(bs[1u64]) is .Some(_)
+        && hex_val(bs[3u64]) is .Some(_)
+        && hex_val(bs[5u64]) is .Some(_)
+    if !ok {
+        return .None
+    }
+    let r1 = (r * 16u32 + (hex_val(bs[1u64]) ?? 0u32)).to_u8()
+    let g1 = (g * 16u32 + (hex_val(bs[3u64]) ?? 0u32)).to_u8()
+    let b1 = (b * 16u32 + (hex_val(bs[5u64]) ?? 0u32)).to_u8()
+    rgb_hue(r1, g1, b1)
+}
+
+pub fn rgb_hue(r: u8, g: u8, b: u8) -> Option<f64> {
+    let rf = r.to_f64() / 255.0
+    let gf = g.to_f64() / 255.0
+    let bf = b.to_f64() / 255.0
+    let max = std.f64.max(rf, std.f64.max(gf, bf))
+    let min = std.f64.min(rf, std.f64.min(gf, bf))
+    let delta = max - min
+    if std.f64.abs(delta) < 0.000001 {
+        return .None
+    }
+    let hue = if max == rf {
+        60.0 * std.f64.rem_euclid((gf - bf) / delta, 6.0)
+    } else if max == gf {
+        60.0 * ((bf - rf) / delta + 2.0)
+    } else {
+        60.0 * ((rf - gf) / delta + 4.0)
+    }
+    .Some(std.f64.rem_euclid(hue, 360.0))
+}
+
+/// Tono dominante aproximado de un RGBA8: promedio por canal y luego tono.
+pub fn dominant_hue_rgba(pixels: [u8], w: u32, h: u32) -> Option<f64> {
+    let count = w.to_u64() * h.to_u64()
+    if count == 0u64 || pixels.len() < count * 4u64 {
+        return .None
+    }
+    let sr: u64 = 0u64
+    let sg: u64 = 0u64
+    let sb: u64 = 0u64
+    for i in 0..count {
+        let base = i * 4u64
+        sr += pixels[base].to_u64()
+        sg += pixels[base + 1u64].to_u64()
+        sb += pixels[base + 2u64].to_u64()
+    }
+    let r = (sr / count).to_u8()
+    let g = (sg / count).to_u8()
+    let b = (sb / count).to_u8()
+    rgb_hue(r, g, b)
+}
+
+pub fn hue_distance(a: f64, b: f64) -> f64 {
+    let raw = std.f64.rem_euclid(std.f64.abs(a - b), 360.0)
+    std.f64.min(raw, 360.0 - raw)
+}
+
+pub fn matching(headers: Vec<Header>, accent_hue: f64) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for h in headers {
+        if hue_distance(h.hue, accent_hue) <= HUE_WINDOW {
+            out.push(h.clone())
+        }
+    }
+    out
+}
+
+pub fn pick(headers: Vec<Header>, accent_hue: Option<f64>, roll: u64) -> Option<Header> {
+    if headers.len() == 0u64 {
+        return .None
+    }
+    let pool: Vec<Header> = match accent_hue {
+        .Some(hue) => {
+            let cands = matching(headers.clone(), hue)
+            if cands.len() == 0u64 {
+                headers.clone()
+            } else {
+                cands
+            }
+        }
+        .None => headers.clone(),
+    }
+    let idx = roll % pool.len()
+    .Some(pool[idx].clone())
+}
+
+pub fn candidate_files(headers: Vec<Header>, accent_hue: Option<f64>, roll: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = pick(headers.clone(), accent_hue, roll)
+    let .Some(picked) = first else { return out }
+    let start = 0u64
+    for i in 0..headers.len() {
+        if headers[i].file == picked.file {
+            start = i
+            break
+        }
+    }
+    let total = headers.len()
+    for offset in 0..total {
+        let idx = (start + offset) % total
+        out.push(headers[idx].file.clone())
+    }
+    out
+}
+
+pub fn candidate_paths(dir: str, headers: Vec<Header>, accent_hue: Option<f64>, roll: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for file in candidate_files(headers.clone(), accent_hue, roll) {
+        out.push(std.path.join(dir.clone(), file.clone()))
+    }
+    out
+}
+
+pub fn header_image_ext(name: str) -> bool {
+    let lower = std.text.lower(name.clone())
+    let dot: Option<u64> = try {
+        Option.Some(std.text.rfind(lower.clone(), ".")?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(idx) = dot else { return false }
+    if idx + 1u64 > lower.len() {
+        return false
+    }
+    let ext = lower[(idx + 1u64)..lower.len()].clone()
+    ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp"
+}
+
+/// Rectángulo de recorte centrado tipo `cover` (relación de aspecto destino).
+pub fn cover_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u32, u32, u32, u32) {
+    if src_w == 0u32 || src_h == 0u32 || dst_w == 0u32 || dst_h == 0u32 {
+        return (0u32, 0u32, src_w, src_h)
+    }
+    let lhs = src_w.to_u64() * dst_h.to_u64()
+    let rhs = dst_w.to_u64() * src_h.to_u64()
+    if lhs > rhs {
+        let crop_w = ((src_h.to_u64() * dst_w.to_u64()) / dst_h.to_u64()).to_u32()
+        let x = ((src_w - crop_w) / 2u32)
+        (x, 0u32, crop_w, src_h)
+    } else if lhs < rhs {
+        let crop_h = ((src_w.to_u64() * dst_h.to_u64()) / dst_w.to_u64()).to_u32()
+        let y = ((src_h - crop_h) / 2u32)
+        (0u32, y, src_w, crop_h)
+    } else {
+        (0u32, 0u32, src_w, src_h)
+    }
+}

@@ -1,0 +1,288 @@
+namespace loon.core.carousel_tests
+
+priv fn pt(x: f64, y: f64) -> loon.core.carousel.Point {
+    loon.core.carousel.Point { x, y }
+}
+
+priv fn near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.000001
+}
+
+test "constants_mirror_carousel_rs" {
+    assert loon.core.carousel.EXPANDED_W == 768.0
+    assert loon.core.carousel.EXPANDED_H == 475.0
+    assert loon.core.carousel.SLICE_W == 108.0
+    assert loon.core.carousel.SLICE_H == 432.0
+    assert loon.core.carousel.SLICE_SPACING == -30.0
+    assert loon.core.carousel.SKEW == 28.0
+    assert loon.core.carousel.PREVIEW_W == 1152u32
+    assert loon.core.carousel.PREVIEW_H == 712u32
+}
+
+test "scale_clamps_between_056_and_1" {
+    // Ventana diminuta: ambos ejes por debajo del mínimo -> 0.56.
+    assert near(loon.core.carousel.scale_for(200.0, 100.0), 0.56)
+    assert near(loon.core.carousel.scale_for(0.0, 0.0), 0.56)
+    // Ventana enorme: ambos ejes por encima del máximo -> 1.0.
+    assert near(loon.core.carousel.scale_for(4000.0, 3000.0), 1.0)
+    // Ancho limita: (768-150)/768 = 0.8046875; alto da 425/475 = 0.8947.
+    assert near(loon.core.carousel.scale_for(768.0, 475.0), 618.0 / 768.0)
+    // Alto limita: (300-50)/475 = 0.526 -> clamp 0.56.
+    assert near(loon.core.carousel.scale_for(1000.0, 300.0), 0.56)
+    // Justo el borde superior de ambos ejes: (918-150)/768 = 1 y (525-50)/475 = 1.
+    assert near(loon.core.carousel.scale_for(918.0, 525.0), 1.0)
+}
+
+test "geometry_handles_empty_single_two_and_many_counts" {
+    let zero = loon.core.carousel.geometry_for(0u64, 0, 1400.0, 590.0)
+    assert zero.len() == 0u64
+
+    let one = loon.core.carousel.geometries_at(1u64, 0.0, 1400.0, 590.0)
+    assert one.len() == 1u64
+    assert one[0].index == 0
+    assert near(one[0].width, 768.0)
+    assert near(one[0].height, 475.0)
+    assert near(one[0].emphasis, 1.0)
+    assert near(one[0].distance, 0.0)
+    // Centrado en la ventana: x=(1400-768)/2=316, y=(590-475)/2=57.5.
+    assert near(one[0].x, 316.0)
+    assert near(one[0].y, 57.5)
+
+    let two = loon.core.carousel.geometry_for(2u64, 0, 1400.0, 590.0)
+    assert two.len() == 2u64
+
+    let many = loon.core.carousel.geometry_for(5u64, 2, 1400.0, 590.0)
+    assert many.len() == 5u64
+}
+
+test "central_item_is_larger_and_side_items_are_slices" {
+    let g = loon.core.carousel.geometries_at(5u64, 2.0, 1400.0, 590.0)
+    assert g.len() == 5u64
+    let center_i: i32 = -1
+    for i in 0..g.len() {
+        if near(g[i].distance, 0.0) {
+            center_i = i.to_i32()
+        }
+    }
+    assert center_i >= 0
+    let c = g[center_i.to_u64()]
+    assert near(c.width, 768.0)
+    assert near(c.height, 475.0)
+    assert c.emphasis > 0.999
+    for i in 0..g.len() {
+        if i.to_i32() != center_i {
+            assert g[i].width < c.width
+            assert g[i].height < c.height
+            assert g[i].emphasis < c.emphasis
+        }
+    }
+    // Los inmediatamente laterales (|relative|=1) son slices exactos.
+    let left = loon.core.carousel.geometries_at(5u64, 2.0, 1400.0, 590.0)
+    for i in 0..left.len() {
+        if near(left[i].distance, 1.0) {
+            assert near(left[i].width, 108.0)
+            assert near(left[i].height, 432.0)
+        }
+    }
+}
+
+test "geometry_is_symmetric_around_center" {
+    let w = 1400.0
+    let h = 590.0
+    let g = loon.core.carousel.geometries_at(5u64, 2.0, w, h)
+    assert g.len() == 5u64
+    assert g[1].index == 1
+    assert g[3].index == 3
+    let l = g[1]
+    let r = g[3]
+    assert near(l.width, r.width)
+    assert near(l.height, r.height)
+    assert near(l.emphasis, r.emphasis)
+    assert near(l.distance, r.distance)
+    // Espejo horizontal: x_right = w - (x_left + width_left).
+    assert near(r.x, w - (l.x + l.width))
+    assert near(l.y, r.y)
+    // El central queda centrado en la ventana.
+    for i in 0..g.len() {
+        if near(g[i].distance, 0.0) {
+            assert near(g[i].x + g[i].width / 2.0, w / 2.0)
+            assert near(g[i].y + g[i].height / 2.0, h / 2.0)
+        }
+    }
+}
+
+test "quad_corners_match_trapezoid_skew_formula" {
+    // Ventana 1400x590 -> scale 1; central 768x475 en (316, 57.5).
+    let quads = loon.core.carousel.geometry_for(1u64, 0, 1400.0, 590.0)
+    assert quads.len() == 1u64
+    let q = quads[0]
+    let skew = 28.0
+    assert near(q.tl.x, 316.0 + skew)
+    assert near(q.tl.y, 57.5)
+    assert near(q.tr.x, 316.0 + 768.0)
+    assert near(q.tr.y, 57.5)
+    assert near(q.br.x, 316.0 + 768.0 - skew)
+    assert near(q.br.y, 57.5 + 475.0)
+    assert near(q.bl.x, 316.0)
+    assert near(q.bl.y, 57.5 + 475.0)
+}
+
+test "emphasis_smoothstep_and_derived_factors_match_rust" {
+    // distance 0 -> raw 1 -> smoothstep 1.
+    assert near(loon.core.carousel.emphasis(0.0), 1.0)
+    // distance 1 -> raw 0 -> 0.
+    assert near(loon.core.carousel.emphasis(1.0), 0.0)
+    // distance 0.5 -> raw 0.5 -> 0.5*0.5*(3-1) = 0.5.
+    assert near(loon.core.carousel.emphasis(0.5), 0.5)
+    // distance 0.25 -> raw 0.75 -> 0.75^2*(3-1.5)=0.84375.
+    assert near(loon.core.carousel.emphasis(0.25), 0.84375)
+    // Fuera de rango se clampa a 0.
+    assert near(loon.core.carousel.emphasis(2.0), 0.0)
+    assert near(loon.core.carousel.emphasis(-3.0), 0.0)
+
+    // dim = 0.42*(1-emphasis); borde = 1+2*emphasis; alpha = 0.28+0.72*emphasis.
+    assert near(loon.core.carousel.dim_alpha(0.0), 0.42)
+    assert near(loon.core.carousel.dim_alpha(1.0), 0.0)
+    assert near(loon.core.carousel.dim_alpha(0.5), 0.21)
+    assert near(loon.core.carousel.border_width(0.0), 1.0)
+    assert near(loon.core.carousel.border_width(1.0), 3.0)
+    assert near(loon.core.carousel.border_width(0.5), 2.0)
+    assert near(loon.core.carousel.border_alpha(0.0), 0.28)
+    assert near(loon.core.carousel.border_alpha(1.0), 1.0)
+    assert near(loon.core.carousel.border_alpha(0.5), 0.64)
+}
+
+test "point_in_quad_is_trapezoidal_not_bounding_box" {
+    // Cuadrado/trapecio simple: top-left (28,0), top-right (768,0),
+    // bottom-right (740,475), bottom-left (0,475).
+    let q = loon.core.carousel.Quad {
+        tl: pt(28.0, 0.0)
+        tr: pt(768.0, 0.0)
+        br: pt(740.0, 475.0)
+        bl: pt(0.0, 475.0)
+    }
+    // Centro dentro.
+    assert loon.core.carousel.point_in_quad(pt(384.0, 237.5), q)
+    // Esquinas del bbox fuera del trapecio: arriba-izquierda y abajo-derecha.
+    assert !loon.core.carousel.point_in_quad(pt(5.0, 5.0), q)
+    assert !loon.core.carousel.point_in_quad(pt(765.0, 470.0), q)
+    // Esquina superior derecha (dentro del borde) y superior izquierda del
+    // trapecio (x=28 exacto en y=0) son dentro.
+    assert loon.core.carousel.point_in_quad(pt(28.0, 0.0), q)
+    assert loon.core.carousel.point_in_quad(pt(768.0, 0.0), q)
+    // Borde inferior: izquierda en x=0 y derecha en x=740; x=741 fuera.
+    assert loon.core.carousel.point_in_quad(pt(0.0, 475.0), q)
+    assert loon.core.carousel.point_in_quad(pt(740.0, 475.0), q)
+    assert !loon.core.carousel.point_in_quad(pt(741.0, 475.0), q)
+    // Borde izquierdo a media altura: x = 28*(1-0.5)=14; x=13 fuera.
+    assert loon.core.carousel.point_in_quad(pt(14.0, 237.5), q)
+    assert !loon.core.carousel.point_in_quad(pt(13.0, 237.5), q)
+    // Borde derecho a media altura: x = 768 - 28*0.5 = 754; x=755 fuera.
+    assert loon.core.carousel.point_in_quad(pt(754.0, 237.5), q)
+    assert !loon.core.carousel.point_in_quad(pt(755.0, 237.5), q)
+    // Fuera verticalmente (encima/debajo).
+    assert !loon.core.carousel.point_in_quad(pt(384.0, -1.0), q)
+    assert !loon.core.carousel.point_in_quad(pt(384.0, 476.0), q)
+}
+
+test "pick_at_confirms_selected_selects_lateral_and_misses_outside" {
+    let g = loon.core.carousel.geometries_at(5u64, 2.0, 1400.0, 590.0)
+    // Centro del item seleccionado (índice 2) -> Confirm(2).
+    let res = loon.core.carousel.pick_at(5u64, 2, pt(700.0, 295.0), g)
+    assert res == .Confirm(2)
+
+    // Click en un lateral (índice 1, izquierda inmediata): su centro.
+    let left_x: f64 = 0.0
+    let left_y: f64 = 0.0
+    for i in 0..g.len() {
+        if g[i].index == 1 {
+            left_x = g[i].x + g[i].width / 2.0
+            left_y = g[i].y + g[i].height / 2.0
+        }
+    }
+    let lateral = loon.core.carousel.pick_at(5u64, 2, pt(left_x, left_y), g)
+    assert lateral == .Select(1)
+
+    // Click en un lateral cuando ÉL es el seleccionado -> Confirm.
+    let confirm_lateral = loon.core.carousel.pick_at(5u64, 1, pt(left_x, left_y), g)
+    assert confirm_lateral == .Confirm(1)
+
+    // Fuera de cualquier tarjeta (esquina superior izquierda de la ventana).
+    let miss = loon.core.carousel.pick_at(5u64, 2, pt(1.0, 1.0), g)
+    assert miss == .Miss
+
+    // Lista vacía: no hay nada que golpear.
+    let empty = loon.core.carousel.geometries_at(0u64, 0.0, 1400.0, 590.0)
+    let miss2 = loon.core.carousel.pick_at(0u64, 0, pt(700.0, 295.0), empty)
+    assert miss2 == .Miss
+}
+
+test "duration_is_bounded_and_monotone_with_burst" {
+    // 210 - 23*burst con mínimo 72 (Rust líneas 179-181).
+    assert loon.core.carousel.burst_duration_ms(0u32) == 210u32
+    assert loon.core.carousel.burst_duration_ms(1u32) == 187u32
+    assert loon.core.carousel.burst_duration_ms(6u32) == 72u32
+    assert loon.core.carousel.burst_duration_ms(99u32) == 72u32
+
+    let prev = loon.core.carousel.duration_ms(0.0, 1.0, 0u32)
+    assert prev == 210u32
+    let last = 999u32
+    for b in 0..7u32 {
+        let d = loon.core.carousel.duration_ms(0.0, 1.0, b)
+        assert d >= 65u32 && d <= 210u32
+        assert d <= last
+        last = d
+    }
+    // Distancia corta reduce proporcionalmente (0.5 * 210 = 105).
+    assert loon.core.carousel.duration_ms(0.0, 0.5, 0u32) == 105u32
+    // Distancia mínima 0.35: 210*0.35=73.5 -> round 74.
+    assert loon.core.carousel.duration_ms(0.0, 0.1, 0u32) == 74u32
+    // Burst alto + distancia corta cae al mínimo 65.
+    assert loon.core.carousel.duration_ms(0.0, 0.1, 6u32) == 65u32
+    // Distancia >1 se clampa a 1 (factor 1.0).
+    assert loon.core.carousel.duration_ms(0.0, 4.0, 0u32) == 210u32
+}
+
+test "ease_out_cubic_values_at_zero_one_and_half" {
+    assert near(loon.core.carousel.ease_out_cubic(0.0), 0.0)
+    assert near(loon.core.carousel.ease_out_cubic(1.0), 1.0)
+    assert near(loon.core.carousel.ease_out_cubic(0.5), 0.875)
+    assert near(loon.core.carousel.ease_out_cubic(0.25), 1.0 - 0.75 * 0.75 * 0.75)
+    // Clamp fuera de [0,1].
+    assert near(loon.core.carousel.ease_out_cubic(-1.0), 0.0)
+    assert near(loon.core.carousel.ease_out_cubic(2.0), 1.0)
+}
+
+test "animation_direction_and_nearest_destination_wrap" {
+    // 5 items, desde 0: 1 es forward, 4 es backward (wrap), 2 es salto (Burst).
+    assert loon.core.carousel.direction(0, 1, 5u64) is .Forward
+    assert loon.core.carousel.direction(0, 4, 5u64) is .Backward
+    assert loon.core.carousel.direction(0, 2, 5u64) is .Burst
+    assert loon.core.carousel.direction(4, 0, 5u64) is .Forward
+    assert loon.core.carousel.direction(0, 4, 5u64) is .Backward
+
+    // nearest_destination replica carousel.rs:130-140.
+    assert near(loon.core.carousel.nearest_destination(0.0, 2, 5.0), 2.0)
+    assert near(loon.core.carousel.nearest_destination(4.0, 0, 5.0), 5.0)
+    assert near(loon.core.carousel.nearest_destination(0.0, 4, 5.0), -1.0)
+    assert near(loon.core.carousel.nearest_destination(2.0, 2, 5.0), 2.0)
+}
+
+test "rapid_press_burst_counter_and_interpolation" {
+    // ≤180 ms o animación interrumpida cuenta como ráfaga (líneas 154-164).
+    assert loon.core.carousel.is_rapid(true, 999u64)
+    assert loon.core.carousel.is_rapid(false, 180u64)
+    assert !loon.core.carousel.is_rapid(false, 181u64)
+    assert loon.core.carousel.next_burst(0u32, false) == 0u32
+    assert loon.core.carousel.next_burst(0u32, true) == 1u32
+    assert loon.core.carousel.next_burst(3u32, true) == 4u32
+    assert loon.core.carousel.next_burst(6u32, true) == 6u32
+    assert loon.core.carousel.next_burst(6u32, false) == 0u32
+
+    // Interpolación de posición con EaseOutCubic (TimedAnimation from->to).
+    assert near(loon.core.carousel.interpolate_position(1.0, 3.0, 0.0), 1.0)
+    assert near(loon.core.carousel.interpolate_position(1.0, 3.0, 1.0), 3.0)
+    assert near(loon.core.carousel.interpolate_position(1.0, 3.0, 0.5), 1.0 + 2.0 * 0.875)
+    assert near(loon.core.carousel.interpolate_position(1.0, 3.0, -1.0), 1.0)
+    assert near(loon.core.carousel.interpolate_position(1.0, 3.0, 2.0), 3.0)
+}

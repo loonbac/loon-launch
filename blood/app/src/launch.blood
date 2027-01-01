@@ -1,0 +1,66 @@
+//! Lanzamiento de la selección: plan puro desde el `Item` del core y spawn
+//! desacoplado (sin bloquear la UI) usando `std.sys.spawn_io` + `detach`.
+namespace loon_launch.launch
+
+pub enum LaunchKind {
+    /// App: `exec` del core (comando de shell, como `sh -c` en Rust).
+    App { exec: str }
+    /// Acción de poder: argv directo de `PowerAction.argv` del core.
+    Power { argv: Vec<str> }
+    /// `wallpaper-mode` es acción interna del launcher: entra al selector de
+    /// fondos, no lanza un proceso.
+    WallpaperMode
+    None
+}
+
+pub fn plan_item(item: Option<loon.core.models.Item>) -> LaunchKind {
+    let .Some(it) = item else { return .None }
+    match loon.core.models.PowerAction.from_exec(it.exec) {
+        .Some(.WallpaperMode) => .WallpaperMode
+        .Some(action) => .Power { argv: action.argv() }
+        .None => .App { exec: it.exec.clone() }
+    }
+}
+
+/// Lanza `cmd` en su propia sesión/grupo y lo desacopla del launcher.
+/// Con `detached: true` + `detach()` el hijo puede sobrevivir al cierre del
+/// launcher; los streams se heredan para no cerrar pipes bajo el hijo.
+fn spawn_detached(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, opts)?
+    } catch {
+        _ => return false
+    }
+    match child.detach() {
+        .Ok(_) => true
+        .Err(err) => {
+            let std.sys.IoDetachError { child, error: _ } = err
+            child.abort()
+            false
+        }
+    }
+}
+
+/// Spawn de una app a partir de su comando `exec` (equivalente al `sh -c` de Rust).
+pub fn spawn_exec(exec: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if std.text.trim(exec).is_empty() {
+        return false
+    }
+    spawn_detached(std.sys.shell_command(exec))
+}
+
+/// Spawn directo de un argv ya separado (acciones de poder).
+pub fn spawn_argv(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    if argv.is_empty() {
+        return false
+    }
+    spawn_detached(std.sys.argv_command(argv))
+}

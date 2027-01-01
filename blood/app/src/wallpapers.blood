@@ -1,0 +1,50 @@
+//! Integración de fondos con la UI: miniaturas faltantes vía ffmpeg
+//! desacoplado. Referencia Rust: `video_thumb` de `src/wallpapers.rs`.
+namespace loon_launch.wallpapers
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        let st = std.sys.Fs.stat(path.clone())?
+        st.kind is .File
+    } catch {
+        _ => false
+    }
+    ok
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
+    let parent: Option<str> = try {
+        Option.Some(std.path.parent(path.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    if parent is .Some(dir) {
+        let ok: bool = try {
+            std.sys.Fs.make_dir_all(dir.clone())?
+            true
+        } catch {
+            _ => false
+        }
+        let _ = ok
+    }
+}
+
+/// Para cada video sin miniatura en caché, crea el directorio de caché y lanza
+/// el argv exacto de ffmpeg en segundo plano (no bloquea la UI). No se ejecuta
+/// en tests; el argv puro vive en `loon.core.wallpapers.thumb_argv`.
+pub fn spawn_missing_thumbnails(items: [loon.core.models.Item]) needs { std.sys.Fs, std.sys.Process } {
+    for item in items {
+        if !item.is_wallpaper || !item.is_animated_wallpaper {
+            continue
+        }
+        if item.media_path.is_empty() || item.icon.is_empty() {
+            continue
+        }
+        if file_exists(item.icon.clone()) {
+            continue
+        }
+        ensure_parent_dir(item.icon.clone())
+        let argv = loon.core.wallpapers.thumb_argv(item.media_path.clone(), item.icon.clone())
+        let _ = loon_launch.launch.spawn_argv(argv)
+    }
+}

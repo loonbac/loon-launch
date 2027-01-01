@@ -1,0 +1,127 @@
+//! Paleta/tema del launcher. Referencia Rust: `src/ui/palette.rs`.
+//! Lee el acento publicado por `accent-wallpaper` en
+//! `~/.config/mpvpaper/accent.txt` (`#RRGGBB`); si no existe o no es válido,
+//! se conserva el tema oscuro por defecto.
+namespace loon_launch.palette
+
+/// Archivo donde `accent-wallpaper` publica el acento del wallpaper activo.
+pub const ACCENT_FILE: str = ".config/mpvpaper/accent.txt"
+
+priv fn hex_nibble(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some((b - 48u8).to_u32())
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some((b - 55u8).to_u32())
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some((b - 87u8).to_u32())
+    }
+    .None
+}
+
+/// Normaliza un acento a `0xRRGGBB`, o `.None` si no es `#` + 6 hex.
+/// Espejo de `normalize_accent` de Rust (el archivo puede traer `\n` o basura).
+pub fn normalize_accent(raw: str) -> Option<u32> {
+    let s = std.text.trim(raw)
+    if !s.starts_with("#") {
+        return .None
+    }
+    let hex = s[1u64..s.len()].clone()
+    if hex.len() != 6u64 {
+        return .None
+    }
+    let out: u32 = 0u32
+    for b in std.bytes.of_str(hex) {
+        let .Some(d) = hex_nibble(b) else { return .None }
+        out = out * 16u32 + d
+    }
+    .Some(out)
+}
+
+pub fn accent_path(home: str) -> str {
+    std.path.join(home, ACCENT_FILE)
+}
+
+/// Acento publicado en disco, si el archivo existe y es parseable.
+pub fn load_accent() -> Option<u32> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    let text: Option<str> = try {
+        Option.Some(std.sys.Fs.read_text(accent_path(home))?)
+    } catch {
+        _ => Option.None
+    }
+    let .Some(raw) = text else { return .None }
+    normalize_accent(raw)
+}
+
+/// Tokens de `src/ui/palette.rs` (`Palette::default`), ahora con el acento vivo
+/// como `selected`: background `#1A1B26`, background-alt `#1A1B26E0`,
+/// foreground `#c0caf5`, selected `#7aa2f7` (o el acento), active `#9ece6a`,
+/// urgent `#f7768e`; tipografía 12 px de celda y 13 px de entrada.
+pub const BACKGROUND_RGB: u32 = 0x1A1B26u32
+pub const FOREGROUND_RGB: u32 = 0xC0CAF5u32
+pub const DEFAULT_SELECTED_RGB: u32 = 0x7AA2F7u32
+pub const ACTIVE_RGB: u32 = 0x9ECE6Au32
+pub const URGENT_RGB: u32 = 0xF7768Eu32
+pub const FONT_SIZE: f32 = 12.0
+pub const ENTRY_SIZE: f32 = 13.0
+
+pub fn selected_rgb(accent: Option<u32>) -> u32 {
+    match accent {
+        .Some(rgb) => rgb,
+        .None => DEFAULT_SELECTED_RGB,
+    }
+}
+
+pub fn background_color() -> ui.Color {
+    ui.Color.from_rgb(BACKGROUND_RGB, 1.0)
+}
+
+pub fn background_alt_color() -> ui.Color {
+    // `#1A1B26E0`: el alpha 0xE0/255 del CSS de Rust.
+    ui.Color.from_rgb(BACKGROUND_RGB, 224.0 / 255.0)
+}
+
+pub fn foreground_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 1.0)
+}
+
+/// Placeholder de la entrada: `alpha(@foreground, 0.62)` de `styles.rs`.
+pub fn muted_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 0.62)
+}
+
+/// Cabeceras de sección: `alpha(@foreground, 0.72)` de `styles.rs`.
+pub fn section_color() -> ui.Color {
+    ui.Color.from_rgb(FOREGROUND_RGB, 0.72)
+}
+
+pub fn accent_color(accent: Option<u32>) -> ui.Color {
+    ui.Color.from_rgb(selected_rgb(accent), 1.0)
+}
+
+pub fn active_color() -> ui.Color {
+    ui.Color.from_rgb(ACTIVE_RGB, 1.0)
+}
+
+pub fn urgent_color() -> ui.Color {
+    ui.Color.from_rgb(URGENT_RGB, 1.0)
+}
+
+/// Tema del launcher: paleta de Rust con `selected` = acento (o defecto).
+pub fn theme_for_accent(accent: Option<u32>) -> ui.Theme {
+    ui.Theme {
+        bg: background_color()
+        surface: background_alt_color()
+        border: ui.Color.from_rgb(BACKGROUND_RGB, 0.0)
+        text: foreground_color()
+        muted: muted_color()
+        subtle: section_color()
+        accent: accent_color(accent)
+    }
+}
+
+pub fn load_theme() -> ui.Theme needs { std.sys.Env, std.sys.Fs } {
+    theme_for_accent(load_accent())
+}

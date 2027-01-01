@@ -1,0 +1,227 @@
+namespace loon.core.grid_tests
+
+priv fn app(name: str) -> loon.core.models.Item {
+    loon.core.models.Item.app(name, "true", "x")
+}
+
+test "layout_constants_mirror_rust_layout" {
+    assert loon.core.grid.COLS == 3u64
+    assert loon.core.grid.ROWS == 5u64
+    assert loon.core.grid.LIST_PAD == 15
+    assert loon.core.grid.LIST_SPACING == 3
+    assert loon.core.grid.ELEMENT_PAD == 8
+    assert loon.core.grid.ROW_H == 30
+    assert loon.core.grid.BANNER_H == 112
+    assert loon.core.grid.ICON_SIZE == 24
+    assert loon.core.grid.WIN_W == 550
+    assert loon.core.grid.VISIBLE_W == 537
+    assert loon.core.grid.WELL_H == 260
+    assert loon.core.grid.WIN_H == 372
+    assert loon.core.grid.cell_width() == 171
+}
+
+test "cells_fill_column_major_like_gridrs" {
+    let (c0, r0) = loon.core.grid.cell_position(0u64)
+    assert c0 == 0 && r0 == 0
+    let (c4, r4) = loon.core.grid.cell_position(4u64)
+    assert c4 == 0 && r4 == 4
+    let (c5, r5) = loon.core.grid.cell_position(5u64)
+    assert c5 == 1 && r5 == 0
+    let (c14, r14) = loon.core.grid.cell_position(14u64)
+    assert c14 == 2 && r14 == 4
+    let (c15, r15) = loon.core.grid.cell_position(15u64)
+    assert c15 == 3 && r15 == 0
+}
+
+test "section_rows_matches_ceil_div_by_rows" {
+    assert loon.core.grid.section_rows(0u64) == 0
+    assert loon.core.grid.section_rows(1u64) == 1
+    assert loon.core.grid.section_rows(5u64) == 1
+    assert loon.core.grid.section_rows(6u64) == 2
+    assert loon.core.grid.section_rows(11u64) == 3
+}
+
+test "positions_fill_column_major_and_skip_headers" {
+    let items: Vec<loon.core.models.Item> = [
+        app("A"),
+        app("B"),
+        app("C"),
+        app("D"),
+        app("E"),
+        app("F"),
+    ]
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 6u64
+    let (r0, c0) = pos[0]
+    assert r0 == 0 && c0 == 0
+    let (r4, c4) = pos[4]
+    assert r4 == 4 && c4 == 0
+    let (r5, c5) = pos[5]
+    assert r5 == 0 && c5 == 1
+
+    let with_headers: Vec<loon.core.models.Item> = [
+        loon.core.models.Item.header("Aplicaciones"),
+        app("A"),
+        loon.core.models.Item.header("Poder"),
+        app("B"),
+    ]
+    let pos2 = loon.core.grid.positions_for(with_headers)
+    assert pos2.len() == 2u64
+    let (hr0, hc0) = pos2[0]
+    assert hr0 == 0 && hc0 == 0
+    let (hr1, hc1) = pos2[1]
+    assert hr1 == 1 && hc1 == 0
+}
+
+test "positions_empty_list_has_no_cells" {
+    let items: Vec<loon.core.models.Item> = []
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 0u64
+    assert loon.core.filter.move_sel_grid(0, 1, 0, pos) == -1
+    assert loon.core.filter.move_sel_grid(0, 0, 1, pos) == -1
+}
+
+test "grid_2d_navigates_same_row_without_wrap" {
+    let items: Vec<loon.core.models.Item> = [
+        app("A"),
+        app("B"),
+        app("C"),
+        app("D"),
+        app("E"),
+        app("F"),
+        app("G"),
+    ]
+    let pos = loon.core.grid.positions_for(items)
+    // 7 items: col0 filas 0..4 (0-4), col1 filas 0..1 (5,6).
+    // Misma fila Left/Right.
+    assert loon.core.filter.move_sel_grid(1, 0, 1, pos) == 6
+    assert loon.core.filter.move_sel_grid(6, 0, -1, pos) == 1
+    // Borde de columna/fila: sin wrap, se queda.
+    assert loon.core.filter.move_sel_grid(0, 0, -1, pos) == 0
+    assert loon.core.filter.move_sel_grid(6, 0, 1, pos) == 6
+    assert loon.core.filter.move_sel_grid(2, 0, 1, pos) == 2
+    assert loon.core.filter.move_sel_grid(4, 1, 0, pos) == 4
+    assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
+    // Última fila parcial de la columna 1.
+    assert loon.core.filter.move_sel_grid(5, 1, 0, pos) == 6
+    assert loon.core.filter.move_sel_grid(6, -1, 0, pos) == 5
+}
+
+test "grid_single_item_stays_selected_on_all_arrows" {
+    let items: Vec<loon.core.models.Item> = [app("Solo")]
+    let pos = loon.core.grid.positions_for(items)
+    assert pos.len() == 1u64
+    assert loon.core.filter.move_sel_grid(0, 1, 0, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, -1, 0, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, 0, 1, pos) == 0
+    assert loon.core.filter.move_sel_grid(0, 0, -1, pos) == 0
+}
+
+test "filter_shrink_normalizes_selection_and_rebuilds_positions" {
+    let apps: Vec<loon.core.models.Item> = [
+        app("Alfa"),
+        app("Beta"),
+        app("Gamma"),
+        app("Delta"),
+        app("Epsilon"),
+        app("Zeta"),
+        app("Eta"),
+    ]
+    let full = loon.core.filter.filter_items(apps, [], [], "", .Apps)
+    assert full.len() == 7u64
+    let pos = loon.core.grid.positions_for(full)
+    assert loon.core.filter.move_sel_grid(6, 0, -1, pos) == 1
+
+    // Filtro que recorta a 1: la selección 6 queda fuera de rango -> 0.
+    let narrowed = loon.core.filter.filter_items(apps, [], [], "Alfa", .Apps)
+    assert narrowed.len() == 1u64
+    let sel = loon.core.filter.normalize_selection(6, narrowed.len())
+    assert sel == 0
+    let npos = loon.core.grid.positions_for(narrowed)
+    assert npos.len() == 1u64
+    assert loon.core.filter.move_sel_grid(sel, 1, 0, npos) == 0
+    assert loon.core.filter.move_sel_grid(sel, 0, 1, npos) == 0
+}
+
+test "visible_offset_keeps_selected_column_in_three_columns" {
+    assert loon.core.grid.visible_offset(0, 0, 0u64) == 0
+    assert loon.core.grid.visible_offset(0, 4, 10u64) == 0
+    assert loon.core.grid.visible_offset(0, 14, 30u64) == 0
+    // índice 15 = columna 3; con 3 columnas visibles hay que desplazar a offset 1.
+    assert loon.core.grid.visible_offset(0, 15, 30u64) == 1
+    assert loon.core.grid.visible_offset(1, 0, 30u64) == 0
+    // retroceder a la columna 0 con offset 1 deja el offset en 0.
+    assert loon.core.grid.visible_offset(1, 0, 30u64) == 0
+    // columna 2 ya es visible con offset 1: no hace falta desplazar.
+    assert loon.core.grid.visible_offset(1, 10, 30u64) == 1
+    // lista que encoge: clamp a max_offset.
+    assert loon.core.grid.visible_offset(5, 0, 5u64) == 0
+    // selección fuera de rango se ancla al último visible.
+    assert loon.core.grid.visible_offset(0, 99, 20u64) == 1
+}
+
+test "point_maps_to_cell_with_offset_and_empty_cells_ignored" {
+    // Celda 0 (col 0, fila 0): x en [15, 186), y en [15, 61).
+    assert loon.core.grid.cell_at_point(20.0, 20.0, 0, 15u64) == 0
+    // Columna 1, fila 0 -> índice 5 (column-major).
+    assert loon.core.grid.cell_at_point(200.0, 20.0, 0, 15u64) == 5
+    // Offset de columna: col 0 visible con offset 1 es el índice 5.
+    assert loon.core.grid.cell_at_point(20.0, 20.0, 1, 30u64) == 5
+    // Columna 2, fila 4 -> índice 14.
+    assert loon.core.grid.cell_at_point(370.0, 215.0, 0, 15u64) == 14
+    // Padding izquierdo, separación entre columnas y entre filas: no hay celda.
+    assert loon.core.grid.cell_at_point(5.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(187.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(20.0, 62.0, 0, 15u64) == -1
+    // Celda vacía (total 2): fila 2, columna 0 -> índice 2 fuera de la lista.
+    assert loon.core.grid.cell_at_point(20.0, 120.0, 0, 2u64) == -1
+    // Fuera de la ventana 3x5.
+    assert loon.core.grid.cell_at_point(600.0, 20.0, 0, 15u64) == -1
+    assert loon.core.grid.cell_at_point(20.0, 260.0, 0, 15u64) == -1
+}
+
+test "click_target_ignores_headers_and_bypasses_hold_like_gesture_click" {
+    let header = loon.core.models.Item.header("Aplicaciones")
+    let app = app("A")
+    let power = loon.core.models.Item.app("Apagar", "systemctl poweroff", "x")
+    let items: Vec<loon.core.models.Item> = [header, app, power]
+    // Header (si aparece) y fuera de rango no ejecutan.
+    assert loon.core.grid.click_target(items, 0) == -1
+    assert loon.core.grid.click_target(items, -1) == -1
+    assert loon.core.grid.click_target(items, 3) == -1
+    // App normal selecciona+ejecuta.
+    assert loon.core.grid.click_target(items, 1) == 1
+    // Acción de poder: GestureClick de Rust llama a run_selected directo,
+    // sin pasar por el hold de teclado; el click corto también ejecuta.
+    assert loon.core.filter.requires_hold("systemctl poweroff")
+    assert loon.core.grid.click_target(items, 2) == 2
+}
+
+test "wheel_scroll_clamps_at_bounds_without_wrap" {
+    // 30 items = 6 columnas; ventana de 3 -> max_offset 3.
+    assert loon.core.grid.scroll_grid_offset(0, -1, 30u64) == 0
+    assert loon.core.grid.scroll_grid_offset(0, 1, 30u64) == 1
+    assert loon.core.grid.scroll_grid_offset(2, 2, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(3, 1, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(3, -1, 30u64) == 2
+    // Menos de 3 columnas o lista vacía: no hay scroll.
+    assert loon.core.grid.scroll_grid_offset(0, 1, 5u64) == 0
+    assert loon.core.grid.scroll_grid_offset(0, 1, 0u64) == 0
+    // Offset fuera de rango se ancla a los límites antes de aplicar delta.
+    assert loon.core.grid.scroll_grid_offset(99, 0, 30u64) == 3
+    assert loon.core.grid.scroll_grid_offset(-5, 1, 30u64) == 1
+    // Signo de la rueda: +dy (rueda abajo) avanza, -dy retrocede.
+    assert loon.core.grid.wheel_step(0.0, 1.0) == 1
+    assert loon.core.grid.wheel_step(0.0, -1.0) == -1
+    assert loon.core.grid.wheel_step(0.0, 0.0) == 0
+}
+
+test "hold_bar_width_scales_with_progress_and_clamps" {
+    assert loon.core.grid.hold_bar_max_width() == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.0) == 0.0
+    assert loon.core.grid.hold_bar_width(155.0, -0.5) == 0.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.5) == 77.5
+    assert loon.core.grid.hold_bar_width(155.0, 1.0) == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 2.0) == 155.0
+    assert loon.core.grid.hold_bar_width(155.0, 0.001) == 1.0
+}

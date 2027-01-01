@@ -1,0 +1,1040 @@
+/// Launcher Blood de loon-launch (T3): estado real de búsqueda/lista sobre
+/// `loon_core`, campo de texto de `pkg/ui`, navegación y acciones de poder con
+/// hold-to-confirm, y tema con acento de `~/.config/mpvpaper/accent.txt`.
+/// Referencias de comportamiento Rust: `src/ui/mod.rs`, `src/ui/keys.rs`,
+/// `src/ui/palette.rs`, `src/ui/grid.rs` y `src/main.rs`.
+namespace loon_launch
+
+/// Tamaño de la pantalla principal: espejo de `src/ui/layout.rs`
+/// (`WIN_W = 550`; `WIN_H = BANNER_H 112 + WELL_H 260 = 372`).
+pub const CENTER_SHELL: str = "id=$$(niri msg windows | awk 'BEGIN{RS=\"\"} /Title: \"loon-wallpaper-picker\"/{gsub(/:/,\"\",$$3); print $$3; exit}'); if [ -n \"$$id\" ]; then niri msg action center-window --id \"$$id\"; fi"
+pub const WIDTH: f32 = 550.0
+pub const HEIGHT: f32 = 372.0
+
+@derive(Eq, Show)
+pub enum Msg {
+    QueryChanged(str)
+    Up
+    Down
+    Left
+    Right
+    ToggleWallpaperKind
+    Submit
+    EnterReleased
+    HoldTick
+    CellClick(i32)
+    WallpaperPick(i32)
+    WheelScroll(i32)
+    Hide
+}
+
+struct State {
+    screen: loon_launch.state.Screen
+    hold: loon_launch.state.HoldState
+    theme: ui.Theme
+    /// Acento fijado por un fondo estático (mismo estado que `PINNED_ACCENT`
+    /// de `src/ui/palette.rs`): `.None` sigue al archivo; `.Some(v)` lo fija.
+    pinned_accent: Option<Option<u32>>
+    /// Visibilidad explícita del daemon (`loon.core.daemon.Visibility`).
+    /// Arranca oculta y sobrevive a todos los toggles en memoria.
+    visibility: loon.core.daemon.Visibility
+    /// Texturas de iconos subidas al renderer: `item.icon` -> `ImageId`
+    /// (vacío si el PNG no se pudo resolver/decodificar, la celda cae a texto).
+    icon_images: Map<str, ui.ImageId>
+    /// Miniaturas de fondos subidas: `item.icon` -> `ImageId`.
+    thumb_images: Map<str, ui.ImageId>
+    /// Posición animada del carrusel (`carousel.position` de Rust):
+    /// se interpola hacia la selección con wrap vía nearest_destination.
+    carousel_pos: f64
+    /// Fade de ventana (show 280 ms / cambio de modo): opacidad raíz.
+    fade: loon.core.window.Fade
+    fade_alpha: f32
+    /// Columna inicial de la ventana visible de 3x5 celdas (scroll horizontal
+    /// por selección, espejo de `grid.rs` + `layout.rs`).
+    grid_offset: i32
+    /// Catálogo de cabeceras por tono (índice `index.tsv` o runtime).
+    header_dir: str
+    headers: Vec<loon.core.headers.Header>
+    /// Textura de la cabecera vigente (`.None` = degradado púrpura fallback).
+    banner_image: ui.ImageId
+    /// Último acento efectivo aplicado al tema (para detectar cambios).
+    applied_accent: Option<u32>
+    /// Último sondeo del acento vivo (cadencia >= 250 ms).
+    last_accent_poll_ms: u64
+    /// `roll` de la última presentación (cambia la cabecera cada apertura).
+    banner_roll: u64
+}
+
+fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let screen = loon_launch.state.Screen {}
+    let wallpapers = loon.core.wallpapers.load_wallpapers()
+    loon_launch.wallpapers.spawn_missing_thumbnails(wallpapers.clone())
+    loon_launch.state.Screen.load(
+        mut screen,
+        loon.core.apps.load_apps(),
+        loon.core.apps.power_actions(loon.core.power.host_can_hibernate()),
+        wallpapers.clone(),
+    )
+    let pinned: Option<Option<u32>> = .None
+    let file_accent = loon_launch.palette.load_accent()
+    let effective = loon.core.wallpapers.resolve_accent(pinned, file_accent)
+    let (header_dir, headers) = loon_launch.headers.load_catalog()
+    State {
+        screen: move screen
+        hold: loon_launch.state.HoldState.Idle
+        theme: loon_launch.palette.theme_for_accent(effective)
+        pinned_accent: pinned
+        visibility: loon.core.daemon.initial_visibility()
+        icon_images: Map.new<str, ui.ImageId>()
+        thumb_images: Map.new<str, ui.ImageId>()
+        carousel_pos: 0.0
+        fade: loon.core.window.Fade.Idle
+        fade_alpha: 1.0
+        grid_offset: 0
+        header_dir: header_dir
+        headers: headers
+        banner_image: ui.ImageId.none()
+        applied_accent: effective
+        last_accent_poll_ms: 0u64
+        banner_roll: 0u64
+    }
+}
+
+fn sync_grid_offset(mut s: State) {
+    s.grid_offset = loon.core.grid.visible_offset(
+        s.grid_offset,
+        s.screen.selected,
+        s.screen.shown.len(),
+    )
+}
+
+/// Único punto de salida al sistema: apps con `exec` del core, poder con el
+/// argv de `PowerAction`; `wallpaper-mode` ya se resolve en `run_item`.
+fn launch_item(item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Process, std.sys.Env } {
+    let kind = loon_launch.launch.plan_item(.Some(item.clone()))
+    match kind {
+        .App { exec } => {
+            let _ = loon_launch.launch.spawn_exec(exec)
+        }
+        .Power { argv } => {
+            let _ = loon_launch.launch.spawn_argv(argv)
+        }
+        .WallpaperMode => ()
+        .None => ()
+    }
+    move cmds
+}
+
+/// Aplica la selección: `wallpaper-mode` entra al selector sin ejecutar nada;
+/// un fondo decide el acento como `run_selected` de Rust ANTES de lanzar el
+/// comando (estático fija el vigente, animado libera el fijado; el launcher no
+/// escribe `accent.txt`, lo publica `accent-wallpaper`); el resto ejecuta normal.
+fn run_item(mut s: State, item: loon.core.models.Item, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let kind = loon_launch.launch.plan_item(.Some(item.clone()))
+    if kind is .WallpaperMode {
+        s.hold = .Idle
+        s.screen.enter_wallpaper_mode()
+        return move cmds
+    }
+    let action = loon.core.wallpapers.accent_action(item.clone())
+    if !(action is .None) {
+        let file_accent = loon_launch.palette.load_accent()
+        s.pinned_accent = loon.core.wallpapers.next_pinned_accent(
+            s.pinned_accent,
+            action,
+            file_accent,
+        )
+        let effective = loon.core.wallpapers.resolve_accent(s.pinned_accent, file_accent)
+        s.theme = loon_launch.palette.theme_for_accent(effective)
+        s.applied_accent = effective
+    }
+    let next = launch_item(item, move cmds)
+    s.visibility = loon.core.daemon.hide(s.visibility)
+    move next
+}
+
+/// Respuesta a KeyUp del campo: solo Enter soltado decide el hold.
+/// `pkg/ui` no tiene variante `KeyIn.KP_Enter`: el host Linux mapea
+/// `XKB_KEY_Return` y `XKB_KEY_KP_Enter` al mismo código 13
+/// (`linux/shell_linux.c:584-587`), así que `KeyUp.Enter` cubre ambos.
+fn field_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    if e.kind is .KeyUp { key } {
+        if key is .Enter {
+            return .Send(.EnterReleased)
+        }
+    }
+    .Pass
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let bg = loon_launch.palette.background_color()
+    let surface = loon_launch.palette.background_alt_color()
+    let text = loon_launch.palette.foreground_color()
+    let muted = loon_launch.palette.muted_color()
+    let accent = s.theme.accent
+    let clear = ui.Color.from_rgb(0u32, 0.0)
+
+    // Ventana: `window.loon-launch` de styles.rs (fondo @background, radio 6).
+    let root = v.style(ui.Style {
+        bg: if s.screen.wallpaper_mode { .None } else { .Some(bg) }
+        radius: 6.0
+        clip_children: true
+        opacity: s.fade_alpha
+    })
+    // Franja del banner (112 px de layout.rs): fallback degradado púrpura de
+    // 3 stops (banner.rs: degradado lineal 0.0/0.5/1.0; pkg/ui da 2 stops por
+    // gradiente, así que se compone en 2 tramos verticales equivalentes).
+    let banner = v.style(ui.Style {
+        bg: .Some(surface)
+        radii: .Some(ui.CornerRadii.new(6.0, 6.0, 0.0, 0.0))
+        clip_children: true
+    })
+    // Sin imagen de cabecera: fondo de la ventana (sin degradado propio).
+    let banner_default = v.style(ui.Style { bg: .Some(bg) })
+    let grad_top = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(31u8, 8u8, 61u8, 1.0)
+            to: ui.Color.srgb(107u8, 26u8, 148u8, 1.0)
+            vertical: false
+        })
+    })
+    let grad_bottom = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(107u8, 26u8, 148u8, 1.0)
+            to: ui.Color.srgb(20u8, 5u8, 46u8, 1.0)
+            vertical: false
+        })
+    })
+    // `.prompt-chip` de styles.rs: background-alt, foreground, radio 8, 11x17.
+    let chip_style = v.style(ui.Style {
+        bg: .Some(surface)
+        color: .Some(text)
+        radius: 8.0
+        pad: ui.Insets.xy(17.0, 11.0)
+    })
+    let chip_text = v.style(ui.Style {
+        color: .Some(text)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    // `entry.search-entry`: min-height 20 + padding 12, radio 8,
+    // background-alt, foreground, border 1 transparent (foco: selected), 13 px.
+    let search = v.style(ui.Style {
+        bg: .Some(surface)
+        color: .Some(text)
+        caret_ink: .Some(text)
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(clear)
+        pressed_border: .Some(accent)
+        pad: ui.Insets.all(12.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    // Celdas: `row` de styles.rs (padding 8, radio 4, selected @selected,
+    // hover @background-alt). El padding de la celda lo fija ELEMENT_PAD=8.
+    let cell_normal = v.style(ui.Style {
+        hover_bg: .Some(surface)
+        radius: 4.0
+        pad: ui.Insets.all(8.0)
+    })
+    let cell_selected = v.style(ui.Style {
+        bg: .Some(accent)
+        radius: 4.0
+        pad: ui.Insets.all(8.0)
+    })
+    // `label.app-name`: 12 px, peso 500; en fila seleccionada color @background.
+    let name_normal = v.style(ui.Style {
+        color: .Some(text)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        text_trim: .Cap
+    })
+    let name_selected = v.style(ui.Style {
+        color: .Some(bg)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        text_trim: .Cap
+    })
+    // Lista: `listbox padding: 15px` de layout.rs; el derecho completa WIN_W.
+    let well_style = v.style(ui.Style {
+        clip_children: true
+        pad: ui.Insets { left: 15.0, top: 15.0, right: 13.0, bottom: 15.0, specified: true }
+    })
+    let name_clip = v.style(ui.Style { clip_children: true })
+    let empty_style = v.style(ui.Style { color: .Some(muted) })
+    let bar_style = v.style(ui.Style { bg: .Some(bg), radius: 2.0 })
+    let slide_ph = v.style(ui.Style { bg: .Some(surface), radius: 4.0, clip_children: true })
+    let normal_label = v.style(ui.Style {
+        color: .Some(muted)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let active_label = v.style(ui.Style {
+        color: .Some(bg)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let normal = v.style(ui.Style {
+        color: .Some(muted)
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let active = v.style(ui.Style {
+        bg: .Some(accent)
+        color: .Some(bg)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+
+    // Fallback a nivel ventana (si el campo no tuviera foco).
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+    v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+    v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
+    if s.screen.wallpaper_mode {
+        v.key(ui.KeyIn.Tab, ui.Mods {}, .ToggleWallpaperKind)
+        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .ToggleWallpaperKind)
+    }
+
+    let placeholder = if s.screen.wallpaper_mode {
+        "Buscar fondo…  (Tab = animados/estáticos)"
+    } else {
+        "Buscar app…  ('>' = poder)"
+    }
+    let empty_text = ""
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root }) { mut v =>
+        // Cabecera de 112 px (oculta en modo fondos como banner.apply_mode):
+        // imagen `cover` de header si hay textura, o degradado púrpura 3 stops;
+        // barra de búsqueda superpuesta con margen lateral 100 (banner.rs).
+        if !s.screen.wallpaper_mode {
+            v.stack("banner", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 112.0 }
+                style: banner
+            }) { mut v =>
+                if !s.banner_image.is_none() {
+                    v.image("banner-img", ui.Size { w: 550.0, h: 112.0 }, s.banner_image)
+                } else {
+                    v.rect("banner-default", ui.Box { w: .Fill, h: .Fill, style: banner_default })
+                }
+                v.col("search-layer", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    justify: .Center
+                    pad: ui.Insets { left: 100.0, top: 0.0, right: 100.0, bottom: 0.0, specified: true }
+                }) { mut v =>
+                    v.row("searchbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        v.col("chip", ui.Box { w: .Hug, h: .Hug, style: chip_style }) { mut v =>
+                            v.text("glyph", "☰", chip_text)
+                        }
+                        // Widget de texto de pkg/ui (TextField con caret/selección/undo);
+                        // no se reinventa editor. El prefijo `>` filtra acciones de poder.
+                        v.field(
+                            "search",
+                            placeholder,
+                            s.screen.query.clone(),
+                            ui.FieldSpec {
+                                w: .Fill
+                                h: .Fixed { pt: 44.0 }
+                                style: search
+                                font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                            },
+                            |move text| .QueryChanged(move text),
+                        )
+                        // Foco en el campo: anulan los defaults del field para flechas/Enter/Escape.
+                        v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
+                        v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Submit)
+                        v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
+                        // `on_key` del campo va antes que las teclas propias del field:
+                        // en apps Left/Right mueven la selección, nunca el caret (keys.rs
+                        // con Propagation::Stop), y en fondos mueven el carrusel.
+                        v.on_key(ui.KeyIn.Left, ui.Mods {}, .Left)
+                        v.on_key(ui.KeyIn.Right, ui.Mods {}, .Right)
+                        v.on_input_masked(ui.InputMask.keys(), |move e| field_reply(move e))
+                    }
+                }
+            }
+        }
+
+        if s.screen.wallpaper_mode {
+            // Modo fondos: T3.1b porta el carrusel; hasta entonces se conserva
+            // la lista de T4 (nombre + ruta) sin romper la navegación. El
+            // contenedor `items` es siempre control enfocable (on_input): en
+            // modo fondos el foco inicial va aquí (equivalente al
+            // `grid_refs.scrolled.grab_focus()` de `src/ui/mod.rs:420-433`) y
+            // nunca queda en el campo de búsqueda.
+            v.stack("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.screen.shown.is_empty() {
+                    v.text("empty", empty_text, empty_style)
+                } else {
+                    let geoms = loon.core.carousel.geometries_at(
+                        s.screen.shown.len(),
+                        s.carousel_pos,
+                        1400.0,
+                        590.0,
+                    )
+                    v.row("carousel", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 475.0 }
+                        gap: 0.0
+                        align: .Center
+                        justify: .Center
+                    }) { mut v =>
+                        for g in geoms {
+                            let item = s.screen.shown[g.index.to_u64()]
+                            let img = if item.icon.is_empty() {
+                                ui.ImageId.none()
+                            } else {
+                                s.thumb_images.lookup(item.icon.clone()) ?? ui.ImageId.none()
+                            }
+                            v.stack_at("slide", g.index.to_u64(), ui.Box {
+                                w: .Fixed { pt: g.width.to_f32() }
+                                h: .Fixed { pt: g.height.to_f32() }
+                                style: slide_ph
+                            }) { mut v =>
+                                v.on_click(.WallpaperPick(g.index))
+                                if !img.is_none() {
+                                    v.image(
+                                        "thumb",
+                                        ui.Size { w: g.width.to_f32(), h: g.height.to_f32() },
+                                        img,
+                                    )
+                                } else {
+                                    v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.text("name", item.name.clone(), normal_label)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Con el foco en la lista, imprimibles/espacio/backspace editan la
+            // query (mismo efecto observable que el controlador de ventana de
+            // `src/ui/keys.rs:145-157` con el Entry sin foco); el resto (.Pass)
+            // llega a los atajos de ventana `v.key` de arriba.
+            v.on_input_masked(ui.InputMask.of(.Key).with(.Text), |move e| {
+                match e.kind {
+                    .Text { text } => .Send(.QueryChanged(
+                        loon.core.filter.apply_text(s.screen.query, text),
+                    )),
+                    .Key { key, .. } => match key {
+                        .Space => .Send(.QueryChanged(
+                            loon.core.filter.apply_char(s.screen.query, ' '),
+                        )),
+                        .Backspace => .Send(.QueryChanged(
+                            loon.core.filter.apply_backspace(s.screen.query),
+                        )),
+                        _ => .Pass
+                    }
+                    _ => .Pass
+                }
+            })
+        } else {
+            if s.screen.shown.is_empty() {
+                v.col("empty-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(15.0) }) { mut v =>
+                    v.text("empty", empty_text, empty_style)
+                }
+            } else {
+                let total = s.screen.shown.len()
+                let offset = s.grid_offset
+                let progress = loon_launch.state.hold_progress(s.hold)
+                let bar_index = loon_launch.state.hold_bar_index(s.hold)
+                // Lista de apps: 3 columnas x 5 filas visibles (layout.rs),
+                // llenado column-major como grid.rs; el offset de columna actúa
+                // de scroll cuando hay más de 15 celdas.
+                v.col("well", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 260.0 }
+                    gap: 3.0
+                    style: well_style
+                }) { mut v =>
+                    for r in 0..5u64 {
+                        v.row_at("gridrow", r, ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 3.0, align: .Center }) { mut v =>
+                            for c in 0..3u64 {
+                                let col = offset.to_u64() + c
+                                let idx = col * 5u64 + r
+                                if idx < total {
+                                    let item = s.screen.shown[idx]
+                                    let sel = idx.to_i32() == s.screen.selected
+                                    // Tarjeta con barra de hold (ticker 16 ms): fondo
+                                    // @selected como `row.holding` de styles.rs:81-82.
+                                    let holding = progress > 0.0 && idx.to_i32() == bar_index
+                                    let row_style = if sel || holding { cell_selected } else { cell_normal }
+                                    let label_style = if sel { name_selected } else { name_normal }
+                                    // Stack = overlay real de pkg/ui (`view.blood:709-712`:
+                                    // "children lay over each other, back to front"): el
+                                    // contenido y la barra se superponen sin alterar el
+                                    // layout de la fila (equivalente al GtkOverlay de
+                                    // `src/ui/grid.rs:543-556`).
+                                    v.stack_at("cell", idx, ui.Box {
+                                        w: .Fixed { pt: 171.0 }
+                                        h: .Fixed { pt: 46.0 }
+                                        style: row_style
+                                        align: .Center
+                                    }) { mut v =>
+                                        // Celda pulsable: `on_click` la vuelve control
+                                        // interactivo (hover_bg de styles.rs) y manda al
+                                        // soltar (released), como GestureClick. Headers no
+                                        // ejecutan. El hover es solo pintura: no toca
+                                        // `screen.selected`.
+                                        if !item.is_header {
+                                            v.on_click(.CellClick(idx.to_i32()))
+                                        }
+                                        // Contenido siempre de 30 pt: la barra ya no ocupa
+                                        // espacio de flujo ni empuja la fila.
+                                        v.row("content", ui.Box {
+                                            w: .Fill
+                                            h: .Fixed { pt: 30.0 }
+                                            gap: 10.0
+                                            align: .Center
+                                        }) { mut v =>
+                                            let icon_key = item.icon.clone()
+                                            let img = if icon_key.is_empty() {
+                                                ui.ImageId.none()
+                                            } else {
+                                                s.icon_images.lookup(icon_key.clone()) ?? ui.ImageId.none()
+                                            }
+                                            if !img.is_none() {
+                                                v.image("icon", ui.Size { w: 24.0, h: 24.0 }, img)
+                                            }
+                                            // Nombre en caja recortada de una línea
+                                            // (pkg/ui no da ellipsis; se recorta el alto).
+                                            let lw = if img.is_none() { 145.0 } else { 121.0 }
+                                            v.col("name-clip", ui.Box {
+                                                w: .Fixed { pt: lw }
+                                                h: .Fixed { pt: 20.0 }
+                                                style: name_clip
+                                            }) { mut v =>
+                                                v.text(
+                                                    "name",
+                                                    loon.core.filter.truncate_chars(
+                                                        item.name.clone(),
+                                                        if img.is_none() { 20u64 } else { 16u64 },
+                                                    ),
+                                                    label_style,
+                                                )
+                                            }
+                                        }
+                                        if holding {
+                                            // Overlay alineado abajo-izquierda dentro del
+                                            // área de contenido de la celda: col Fill con
+                                            // justify End y align Start coloca el rect en
+                                            // bottom-left sin participar del layout.
+                                            let w = loon.core.grid.hold_bar_width(
+                                                loon.core.grid.hold_bar_max_width(),
+                                                progress,
+                                            )
+                                            v.col("hold-layer", ui.Box {
+                                                w: .Fill
+                                                h: .Fill
+                                                justify: .End
+                                                align: .Start
+                                            }) { mut v =>
+                                                v.rect("hold", ui.Box {
+                                                    w: .Fixed { pt: w }
+                                                    h: .Fixed { pt: 3.0 }
+                                                    style: bar_style
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Rueda sobre la lista: desplaza la ventana de columnas sin
+                // mover la selección (ScrolledWindow del Rust acotado).
+                v.on_input_masked(ui.InputMask.of(.Wheel), |move e| {
+                    match e.kind {
+                        .Wheel { dx, dy, .. } => {
+                            let step = loon.core.grid.wheel_step(dx, dy)
+                            if step == 0 {
+                                return .Take
+                            }
+                            let next = loon.core.grid.scroll_grid_offset(
+                                s.grid_offset,
+                                step,
+                                s.screen.shown.len(),
+                            )
+                            if next == s.grid_offset {
+                                return .Take
+                            }
+                            .Send(.WheelScroll(step))
+                        }
+                        _ => .Pass
+                    }
+                })
+            }
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    match move msg {
+        .QueryChanged(text) => {
+            // Cancelación exacta de keys.rs:147-155: sólo un cambio que teclea
+            // un carácter imprimible no-control cancela; Backspace/Delete (y
+            // flechas/Tab, que no tocan el texto) dejan el hold vivo.
+            if loon.core.filter.text_change_cancels_hold(s.screen.query, text) {
+                s.hold = .Idle
+            }
+            s.screen.set_query(text)
+            sync_grid_offset(mut s)
+        }
+        .Up => {
+            // Flechas no cancelan el hold (keys.rs:68-106): mueven la
+            // selección y el ticker de 16 ms mueve la barra a la seleccionada.
+            s.screen.move_dir(-1, 0)
+            sync_grid_offset(mut s)
+        }
+        .Down => {
+            s.screen.move_dir(1, 0)
+            sync_grid_offset(mut s)
+        }
+        .Left => {
+            s.screen.move_dir(0, -1)
+            sync_grid_offset(mut s)
+        }
+        .Right => {
+            s.screen.move_dir(0, 1)
+            sync_grid_offset(mut s)
+        }
+        .ToggleWallpaperKind => {
+            s.screen.toggle_wallpaper_kind()
+            sync_grid_offset(mut s)
+        }
+        .Submit => {
+            let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                s.hold = .Idle
+                s.visibility = loon.core.daemon.hide(s.visibility)
+                return move cmds
+            }
+            if loon.core.filter.requires_hold(item.exec) {
+                // keys.rs:104-110: un segundo Enter con el hold vivo no
+                // reinicia la pulsación ni el reloj.
+                if loon_launch.state.hold_is_active(s.hold) {
+                    return move cmds
+                }
+                let now_ns = std.sys.Clock.now()
+                s.hold = loon_launch.state.hold_begin(now_ns, s.screen.selected)
+                cmds.after(std.time.millis(16), .HoldTick)
+                return move cmds
+            }
+            return run_item(mut s, item, move cmds)
+        }
+        .HoldTick => {
+            if !loon_launch.state.hold_is_active(s.hold) {
+                return move cmds
+            }
+            let now_ns = std.sys.Clock.now()
+            // Ticker 16 ms de keys.rs:199-213: pinta sobre la selección actual
+            // y se detiene al armarse (el disparo ocurre al soltar).
+            s.hold = loon_launch.state.hold_advance(s.hold, now_ns, s.screen.selected)
+            if !loon_launch.state.hold_release_armed(s.hold, now_ns) {
+                cmds.after(std.time.millis(16), .HoldTick)
+            }
+        }
+        .EnterReleased => {
+            let armed = loon_launch.state.hold_release_armed(s.hold, std.sys.Clock.now())
+            s.hold = .Idle
+            if armed {
+                let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                    s.visibility = loon.core.daemon.hide(s.visibility)
+                    return move cmds
+                }
+                return run_item(mut s, item, move cmds)
+            }
+        }
+.WallpaperPick(index) => {
+            if index < 0 || index.to_u64() >= s.screen.shown.len() {
+                return move cmds
+            }
+            if index == s.screen.selected {
+                let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                    return move cmds
+                }
+                return run_item(mut s, item, move cmds)
+            }
+            s.hold = .Idle
+            s.screen.selected = index
+        }
+        .CellClick(index) => {
+            if s.screen.wallpaper_mode {
+                return move cmds
+            }
+            let target = loon.core.grid.click_target(s.screen.shown, index)
+            if target < 0 {
+                return move cmds
+            }
+            s.hold = .Idle
+            s.screen.selected = target
+            sync_grid_offset(mut s)
+            let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                s.visibility = loon.core.daemon.hide(s.visibility)
+                return move cmds
+            }
+            // GestureClick de Rust llama a run_selected directo: un click
+            // corto en una acción de poder ejecuta sin exigir hold.
+            return run_item(mut s, item, move cmds)
+        }
+        .WheelScroll(step) => {
+            if !s.screen.wallpaper_mode {
+                s.grid_offset = loon.core.grid.scroll_grid_offset(
+                    s.grid_offset,
+                    step,
+                    s.screen.shown.len(),
+                )
+            }
+        }
+        .Hide => {
+            s.hold = .Idle
+            s.visibility = loon.core.daemon.hide(s.visibility)
+        }
+    }
+    move cmds
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+/// Aplica una orden IPC al estado de la app: la máquina pura decide
+/// visibilidad/modo; `pinned_accent` y el resto del Estado quedan intactos
+/// entre aperturas (memoria del daemon).
+fn apply_ipc(mut s: State, req: loon.core.daemon.Request, at_ms: u64) {
+    let (vis, effect) = loon.core.daemon.apply_request(s.visibility, req, at_ms)
+    s.visibility = vis
+    match effect {
+        .Show { mode } => {
+            s.hold = .Idle
+            match mode {
+                .Apps => s.screen.enter_apps_mode()
+                .Wallpapers => s.screen.enter_wallpaper_mode()
+            }
+            sync_grid_offset(mut s)
+        }
+        .Hide => {
+            s.hold = .Idle
+        }
+        .None => ()
+    }
+}
+
+/// Segunda invocación: envía la orden a la primaria por el socket local y sale
+/// sin abrir ventana.
+fn secondary(dir: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let args = std.os.args()
+    let req = loon.core.daemon.parse_args(args)
+    let socket = loon.core.daemon.socket_path(dir.clone())
+    let sent = loon_launch.daemon.send_request(socket, req)
+    if sent { 0u8 } else { 1u8 }
+}
+
+/// Reelege la cabecera para el acento efectivo (rotación hasta decodificar).
+/// `roll` distinto en cada presentación cambia la imagen (headers.rs).
+fn reload_banner(
+    mut sh: ui.Window,
+    mut state: State,
+    roll: u64,
+) needs { std.sys.Fs, ui.WindowHost } {
+    let hue = loon_launch.headers.accent_hue(state.applied_accent)
+    let id_opt = loon_launch.headers.select_banner(
+        mut sh,
+        state.header_dir.clone(),
+        state.headers.clone(),
+        hue,
+        roll,
+        state.banner_image,
+    )
+    if id_opt is .Some(id) {
+        state.banner_image = id
+    }
+}
+
+/// Roll de cabecera de esta presentación: reloj en ms mezclado con un
+/// contador de aperturas; reproducible en tests mediante la función pura.
+fn next_roll(prev: u64, now_ms: u64) -> u64 {
+    // Multiplicación wrapping: el roll es un hash, no una magnitud; sin
+    // wrapping el overflow de u64 aborta el daemon al presentar (probe 0.0.29).
+    (prev.wrapping_mul(6364136223846793005u64)
+        .wrapping_add(now_ms.wrapping_mul(1442695040888963407u64))
+        .wrapping_add(1u64)) ^ (now_ms >> 3u64)
+}
+
+fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let socket_path = loon.core.daemon.socket_path(runtime_dir.clone())
+    loon_launch.daemon.remove_socket_quiet(socket_path.clone())
+    let listener_opt = loon_launch.daemon.open_listener(socket_path.clone())
+    let .Some(listener) = listener_opt else { return 2u8 }
+    defer std.sys.Net.close_quiet(move listener)
+
+    let sh = ui.Window.open_layer(
+        WIDTH,
+        HEIGHT,
+        "loon-launch",
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.FloatingPanel { focus: ui.PanelFocus.Activating, start_hidden: true },
+        ui.WaylandOptions {
+            layer: .Some(.Overlay)
+            // Sin anclas (centrada), zona exclusiva 0: overlay.rs.
+            exclusive_zone: 0
+            // Teclado *on-demand* como `src/ui/overlay.rs:36-60`: el compositor
+            // entrega el foco al mostrar y lo retira al cambiar de ventana,
+            // disparando el sondeo de blur del daemon. `ui.WaylandKeyboard`
+            // (`wayland.blood:11`) mapea `.OnDemand` a keyboard=2 (línea 65) y
+            // el host Linux lo traduce a wlr-layer-shell `ON_DEMAND`
+            // (`linux/wayland_linux.c:1279-1282`); `Exclusive` nunca suelta el foco.
+            keyboard: .OnDemand
+        },
+    )
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let _ = sh.font(ui.FACE_REGULAR, "JetBrainsMono Nerd Font", 0u8)
+    let _ = sh.font(ui.FACE_MEDIUM, "JetBrainsMono Nerd Font", 1u8)
+    let _ = sh.font(ui.FACE_SEMIBOLD, "JetBrainsMono Nerd Font", 2u8)
+    let _ = sh.font(ui.FACE_BOLD, "JetBrainsMono Nerd Font", 3u8)
+    let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
+    let state = new_state()
+    // Iconos de apps/poder: resolver PNG del tema y subir textura una vez.
+    state.icon_images = loon_launch.icons.load_icon_images(
+        mut sh,
+        state.screen.all_apps.clone(),
+        state.screen.power.clone(),
+    )
+    state.thumb_images = loon_launch.icons.load_thumb_images(
+        mut sh,
+        state.screen.wallpapers.clone(),
+    )
+    let text = ui.OutlineText { advance: 8.0 }
+
+    // Primer frame oculto (`start_hidden`): registra el control del campo.
+    let kind0 = scene.step_host_with(state, mut sh, draw)
+    let _ = sh.present(mut scene, kind0, scene.wants_frame())
+
+    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+    let open = true
+    let applied_visible = false
+    let was_focused = false
+    // Modo del último foco inicial aplicado (apps -> campo; fondos -> lista) y
+    // solicitud pendiente para aplicarlo cuando la declaración ya tenga el nodo.
+    let applied_wallpaper_mode = state.screen.wallpaper_mode
+    let pending_focus = false
+    // Ciclo de ventana (T3.2f2a): tamaño/título aplicados por modo y
+    // centrado niri programado a 120/260 ms al entrar a fondos.
+    let size_mode = -1i32
+    let center_due_1 = 0u64
+    let center_due_2 = 0u64
+    // Poll barato del acento vivo (>=250 ms): contenido/mtime de accent.txt.
+    let accent_path_opt: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(home) => .Some(loon_launch.palette.accent_path(home))
+        .None => .None
+    }
+    let last_accent_mtime: i64 = -1i64
+    state.last_accent_poll_ms = now_ms()
+    while open {
+        let now = now_ms()
+        // 1) Órdenes IPC pendientes (tope acotado por vuelta).
+        for _ in 0..8u64 {
+            let req_opt = loon_launch.daemon.next_request(listener)
+            let .Some(req) = req_opt else { break }
+            apply_ipc(mut state, req, now)
+            scene.invalidate()
+        }
+        // 1b) Acento vivo: poll barato (>=250 ms) de accent.txt (contenido/mtime
+        // vía std.sys.Fs). Si el acento efectivo cambia y no hay pin activo
+        // (pinned_accent de fondos estáticos NO se pisa), recarga tema y
+        // reelege cabecera. Espejo del monitor GIO de styles.rs:147-164.
+        if loon.core.accent.poll_due(state.last_accent_poll_ms, now) {
+            state.last_accent_poll_ms = now
+            let mtime_ns: i64 = match accent_path_opt {
+                .Some(path) => try {
+                    let st = std.sys.Fs.stat(path.clone())?
+                    st.modified.ns
+                } catch {
+                    _ => 0i64
+                }
+                .None => 0i64
+            }
+            if loon.core.accent.mtime_changed(last_accent_mtime, mtime_ns) {
+                last_accent_mtime = mtime_ns
+                let file_accent = loon_launch.palette.load_accent()
+                let effective = loon.core.wallpapers.resolve_accent(state.pinned_accent, file_accent)
+                if loon.core.accent.reload_needed(state.applied_accent, effective) {
+                    state.applied_accent = effective
+                    state.theme = loon_launch.palette.theme_for_accent(effective)
+                    state.banner_roll = next_roll(state.banner_roll, now)
+                    reload_banner(mut sh, mut state, state.banner_roll)
+                    scene.invalidate()
+                }
+            }
+        }
+        // 2) Sincroniza la ventana nativa con la visibilidad pura.
+        let want_visible = loon.core.daemon.is_visible(state.visibility)
+        if want_visible != applied_visible {
+            sh.set_visible(want_visible)
+            applied_visible = want_visible
+            if want_visible {
+                state.fade = loon.core.window.Fade.In { start_ms: now }
+                // Refresco al presentar (src/ui/mod.rs:342-354): recarga
+                // apps/poder/fondos y repuebla con query vacía; el modo lo fijó
+                // apply_ipc (apps o fondos en animados) y pinned_accent/tema no
+                // se tocan. La cabecera se reelege en cada apertura.
+                let fresh_apps = loon.core.apps.load_apps()
+                let fresh_power = loon.core.apps.power_actions(loon.core.power.host_can_hibernate())
+                let fresh_wallpapers = loon.core.wallpapers.load_wallpapers()
+                loon_launch.wallpapers.spawn_missing_thumbnails(fresh_wallpapers.clone())
+                state.screen.refresh_on_present(fresh_apps, fresh_power, fresh_wallpapers)
+                state.thumb_images = loon_launch.icons.load_thumb_images(
+                    mut sh,
+                    fresh_wallpapers.clone(),
+                )
+                if state.screen.wallpaper_mode {
+                    state.screen.wallpaper_static = false
+                    state.screen.selected = 0
+                    state.screen.repopulate()
+                }
+                state.grid_offset = loon.core.grid.visible_offset(
+                    state.grid_offset,
+                    state.screen.selected,
+                    state.screen.shown.len(),
+                )
+                state.banner_roll = next_roll(state.banner_roll, now)
+                reload_banner(mut sh, mut state, state.banner_roll)
+                pending_focus = true
+                scene.invalidate()
+            } else {
+                was_focused = false
+            }
+        }
+        // 3) Eventos de ventana (16 ms: timers, teclado y foco).
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        open = sh.poll_inputs_with(16u64, mut into, mut scene, mut state, text, draw, on)
+        if !open { break }
+        // 4) Foco del panel: imita `activate`/`connect_leave` de GTK.
+        let focused_now = sh.panel_has_key_focus()
+        if want_visible && focused_now != was_focused {
+            if focused_now {
+                state.visibility = loon.core.daemon.on_focus(state.visibility)
+            } else {
+                state.visibility = loon.core.daemon.on_blur(state.visibility, now_ms())
+            }
+            was_focused = focused_now
+        } else if !want_visible {
+            was_focused = false
+        }
+        // 5) Timeout único de blur (120 ms) con gracia SETTLE (250 ms).
+        state.visibility = loon.core.daemon.on_tick(state.visibility, now_ms())
+        let visible_after_tick = loon.core.daemon.is_visible(state.visibility)
+        if visible_after_tick != applied_visible {
+            sh.set_visible(visible_after_tick)
+            applied_visible = visible_after_tick
+            if !visible_after_tick {
+                was_focused = false
+            }
+            scene.invalidate()
+        }
+        // 5b) Centrado del selector tras el resize (120/260 ms tras entrar
+        // a fondos, como schedule_center_window en Rust): por título.
+        if center_due_1 != 0u64 && now >= center_due_1 {
+            center_due_1 = 0u64
+            let _ = loon_launch.launch.spawn_exec(CENTER_SHELL)
+        }
+        if center_due_2 != 0u64 && now >= center_due_2 {
+            center_due_2 = 0u64
+            let _ = loon_launch.launch.spawn_exec(CENTER_SHELL)
+        }
+        // 5c) Animación del carrusel: la posición sigue a la selección con
+        // wrap (nearest_destination) a cadencia del loop; al llegar se fija.
+        if state.screen.wallpaper_mode && !state.screen.shown.is_empty() {
+            let target = loon.core.carousel.nearest_destination(
+                state.carousel_pos,
+                state.screen.selected,
+                state.screen.shown.len().to_f64(),
+            )
+            let diff = target - state.carousel_pos
+            if std.f64.abs(diff) > 0.001 {
+                state.carousel_pos = state.carousel_pos + diff * 0.18
+                scene.invalidate()
+            } else if state.carousel_pos != target {
+                state.carousel_pos = target
+                scene.invalidate()
+            }
+        } else {
+            state.carousel_pos = state.screen.selected.to_f64()
+        }
+        // 5d) Fade de ventana: alpha desde el Fade puro; mientras no termina
+        // se invalida la escena para seguir animando a cadencia del loop.
+        let alpha_now = loon.core.window.fade_alpha(state.fade, now).to_f32()
+        if alpha_now != state.fade_alpha {
+            state.fade_alpha = alpha_now
+            scene.invalidate()
+        }
+        // 6) Frame y presentación.
+        let kind = scene.step_host_with(state, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || scene.wants_frame() {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+        // 7) Foco inicial por modo, aplicado cuando la declaración ya incluye
+        // el nodo destino: apps -> campo de búsqueda; fondos -> lista de fondos
+        // (`src/ui/mod.rs:420-433`). Al entrar a fondos estando visible (acción
+        // `wallpaper-mode`), el foco también sale del campo.
+        if loon.core.daemon.is_visible(state.visibility)
+            && (pending_focus || state.screen.wallpaper_mode != applied_wallpaper_mode) {
+            pending_focus = false
+            applied_wallpaper_mode = state.screen.wallpaper_mode
+            let want_mode: i32 = if state.screen.wallpaper_mode { 1 } else { 0 }
+            if size_mode != want_mode {
+                size_mode = want_mode
+                if state.screen.wallpaper_mode {
+                    let (wp_w, wp_h) = match sh.window_display() {
+                        .Some(dm) => {
+                            let fa = std.simd.f32x4.to_array(dm.frame)
+                            loon.core.window.wallpaper_window_size(fa[2u64].to_i32(), fa[3u64].to_i32())
+                        }
+                        .None => (loon.core.window.WP_WIN_W, loon.core.window.WP_WIN_H)
+                    }
+                    sh.set_logical_size(wp_w.to_u32(), wp_h.to_u32())
+                    let _ = sh.set_title(loon.core.window.TITLE_WALLPAPERS)
+                    center_due_1 = now + loon.core.window.CENTER_DELAY_1_MS
+                    center_due_2 = now + loon.core.window.CENTER_DELAY_2_MS
+                } else {
+                    sh.set_logical_size(loon.core.grid.WIN_W.to_u32(), loon.core.grid.WIN_H.to_u32())
+                    let _ = sh.set_title(loon.core.window.TITLE_APPS)
+                }
+                state.fade = loon.core.window.Fade.In { start_ms: now }
+                scene.invalidate()
+            }
+            let target = if state.screen.wallpaper_mode {
+                ui.key("root").child("items")
+            } else {
+                ui.key("root").child("banner").child("search-layer").child("searchbar").child("search")
+            }
+            scene.input_with(mut state, ui.Input.Focus { id: target }, draw, on)
+        }
+    }
+    0u8
+}
+
+fn run() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let dir = loon_launch.daemon.runtime_dir()
+    loon_launch.daemon.ensure_runtime_dir(dir.clone())
+    let lock_path = loon.core.daemon.lock_path(dir.clone())
+    let acquired = try {
+        std.sys.Fs.try_lock_path(lock_path.clone())?
+    }
+    match acquired {
+        .Ok(lock_opt) => match lock_opt {
+            .None => secondary(dir)
+            .Some(lock) => {
+                defer std.sys.Fs.Lock.release(move lock)
+                open_panel(dir)
+            }
+        }
+        .Err(_) => secondary(dir)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    provide { ui.WindowHost } { provide { ui.WaylandHost } { run() } }
+}

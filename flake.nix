@@ -1,5 +1,5 @@
 {
-  description = "loon-launch — app launcher Wayland para niri (Rust/GTK4)";
+  description = "loon-launch — app launcher Wayland para niri (Blood)";
 
   # Rev exacto de nixpkgs que usa el consumidor loon-flakes (rama
   # feat/nixos-26-11), no la rama flotante: con `inputs.nixpkgs.follows` el
@@ -13,19 +13,26 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      loon-launch = pkgs.callPackage ./default.nix { };
+      # Paquete Blood: es el `default` y el que usa el módulo NixOS
+      # (corte T7: el árbol Rust/GTK se retiró).
+      loon-launch-blood = pkgs.callPackage ./nix/blood-package.nix { };
     in
     {
       packages.${system} = {
-        inherit loon-launch;
-        default = loon-launch;
+        inherit loon-launch-blood;
+        default = loon-launch-blood;
       };
 
       # Entorno con las librerías nativas que `pkg-config` necesita, para que
       # `nix develop --command cargo test` funcione sin montar el nix-shell a
       # mano. `inputsFrom` replica buildInputs y nativeBuildInputs del paquete.
+      apps.${system}.default = {
+        type = "app";
+        program = "${self.packages.${system}.loon-launch-blood}/bin/loon-launch";
+      };
+
       devShells.${system}.default = pkgs.mkShell {
-        inputsFrom = [ loon-launch ];
+        inputsFrom = [ loon-launch-blood ];
       };
 
       # Instalación por nombre en NixOS, sin overlay ni specialArgs:

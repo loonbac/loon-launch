@@ -55,15 +55,12 @@ jobs:
         run: |
           rm -rf /homeless-shelter 2>/dev/null || true
           nix config show sandbox
+      # `default` es el paquete Blood (corte T7): se publica ese único
+      # store path. Los tests viven en ci-blood.yml (push/PR/release).
       - name: Build
         run: |
           set -o pipefail
-          nix build .#loon-launch --print-build-logs --print-out-paths | tee /tmp/paths
-      # Los tests corren con el toolchain y las librerías del devShell: misma red
-      # (crates.io) y mismo lock que el build de arriba. Antes de publicar, en
-      # todos los disparos: nada entra a la caché sin pasar la suite.
-      - name: Tests
-        run: nix develop --command cargo test --locked
+          nix build .#default --print-build-logs --print-out-paths | tee /tmp/paths
       - name: Publicar en Cachix
         if: github.ref == 'refs/heads/main'
         env:

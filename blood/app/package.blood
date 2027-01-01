@@ -1,0 +1,11 @@
+Package {
+    name: "loon_launch"
+    entry: "loon_launch.main"
+    deps: [
+        Dep { name: "loon_core" }
+        Dep { name: "image" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

@@ -1,0 +1,204 @@
+//! Carga de apps desde `.desktop` y acciones de poder.
+//! Referencia Rust: `src/apps.rs`. El parser es puro (texto -> Item); el
+//! escaneo de directorios solo usa `std.sys.Fs`/`std.sys.Env` en las funciones
+//! `load_apps*`.
+
+namespace loon.core.apps
+
+/// Parser puro de un `.desktop` (mismas reglas que `parse_desktop` de Rust):
+/// lee `[Desktop Entry]` hasta la siguiente sección, exige `Name` y `Exec`,
+/// omite `NoDisplay=true` y `Exec` vacío, quita los tokens `%...` de `Exec` y
+/// envuelve con `ghostty -e` cuando `Terminal=true`.
+pub fn parse_desktop(content: str, desktop_path: str = "") -> Option<loon.core.models.Item> {
+    let name: Option<str> = .None
+    let exec: Option<str> = .None
+    let icon = ""
+    let in_entry = false
+    let no_display = false
+    let terminal = false
+
+    for raw in content.lines() {
+        let line = raw.trim()
+        if line == "[Desktop Entry]" {
+            in_entry = true
+            continue
+        }
+        if in_entry && line.starts_with("[") && !line.starts_with("[Desktop Entry]") {
+            break
+        }
+        if !in_entry {
+            continue
+        }
+        if line.starts_with("Name=") {
+            name = .Some(line["Name=".len()..line.len()].clone())
+        } else if line.starts_with("Exec=") {
+            exec = .Some(line["Exec=".len()..line.len()].clone())
+        } else if line.starts_with("Icon=") {
+            icon = line["Icon=".len()..line.len()].clone()
+        } else if line.starts_with("NoDisplay=true") {
+            no_display = true
+        } else if line.starts_with("Terminal=true") {
+            terminal = true
+        }
+    }
+
+    let .Some(name_v) = name else { return .None }
+    let .Some(exec_raw) = exec else { return .None }
+    if no_display || exec_raw.is_empty() {
+        return .None
+    }
+
+    // Limpiar campos de Exec según la spec de freedesktop: se descartan los
+    // tokens que empiezan por `%` (códigos de formato %f/%U/...).
+    let cleaned: Vec<str> = []
+    for token in std.text.split_whitespace(exec_raw) {
+        if !token.starts_with("%") {
+            cleaned.push(token.clone())
+        }
+    }
+    let exec_clean = std.text.join(cleaned, " ")
+
+    let exec_final = if terminal {
+        std.text.concat("ghostty -e ", exec_clean)
+    } else {
+        exec_clean
+    }
+
+    .Some(loon.core.models.Item.app(name_v, exec_final, icon).with_desktop_path(desktop_path))
+}
+
+priv fn item_order(a: loon.core.models.Item, b: loon.core.models.Item) -> std.Ordering {
+    let by_name = std.text.cmp(std.text.lower(a.name), std.text.lower(b.name))
+    match by_name {
+        .Equal => {
+            let aw = a.exec.contains("waydroid-app")
+            let bw = b.exec.contains("waydroid-app")
+            if aw == bw {
+                .Equal
+            } else if bw {
+                .Greater
+            } else {
+                .Less
+            }
+        }
+        other => other,
+    }
+}
+
+/// Ordena por nombre (sin distinguir mayúsculas), prefiriendo el wrapper
+/// `waydroid-app` en empates, y elimina duplicados por nombre.
+pub fn sort_and_dedup(mut apps: Vec<loon.core.models.Item>) -> Vec<loon.core.models.Item> {
+    std.Vec.sort_by(mut apps, { a, b => item_order(a, b) })
+    std.Vec.dedup_by(mut apps, { a, b => std.text.lower(a.name) == std.text.lower(b.name) })
+    apps.clone()
+}
+
+/// Acciones de poder del menú `>`. `can_hibernate` se inyecta (pureza).
+pub fn power_actions(can_hibernate: bool) -> Vec<loon.core.models.Item> {
+    let items: Vec<loon.core.models.Item> = []
+    items.push(loon.core.models.PowerAction.WallpaperMode.to_item())
+    items.push(loon.core.models.PowerAction.PowerOff.to_item())
+    items.push(loon.core.models.PowerAction.Reboot.to_item())
+    items.push(loon.core.models.PowerAction.Suspend.to_item())
+    if can_hibernate {
+        items.push(loon.core.models.PowerAction.Hibernate.to_item())
+    }
+    items.push(loon.core.models.PowerAction.Lock.to_item())
+    items
+}
+
+priv fn push_unique(mut dirs: Vec<str>, dir: str) {
+    if !dirs.contains(dir) {
+        dirs.push(dir.clone())
+    }
+}
+
+/// Raíces XDG que exportan apps e iconos, espejo de `data_dirs` de Rust.
+pub fn data_dirs_from(
+    data_home: Option<str>,
+    home: Option<str>,
+    data_dirs: Option<str>,
+) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let home_dir: Option<str> = match data_home {
+        .Some(v) => .Some(v.clone()),
+        .None => match home {
+            .Some(h) => .Some(std.path.join(h, ".local/share")),
+            .None => .None,
+        },
+    }
+    if home_dir is .Some(dir) {
+        push_unique(mut dirs, dir.clone())
+        push_unique(mut dirs, std.path.join(dir, "flatpak/exports/share"))
+    }
+    if data_dirs is .Some(value) {
+        for dir in std.text.split(value, ":") {
+            if !dir.is_empty() {
+                push_unique(mut dirs, dir.clone())
+            }
+        }
+    } else {
+        push_unique(mut dirs, "/usr/local/share")
+        push_unique(mut dirs, "/usr/share")
+    }
+    // Fallbacks de NixOS y Flatpak.
+    push_unique(mut dirs, "/run/current-system/sw/share")
+    push_unique(mut dirs, "/var/lib/flatpak/exports/share")
+    dirs
+}
+
+/// Directorios `applications` y `applications/kde` derivados de `data_dirs_from`.
+pub fn application_dirs_from(
+    data_home: Option<str>,
+    home: Option<str>,
+    data_dirs: Option<str>,
+) -> Vec<str> {
+    let dirs: Vec<str> = []
+    for data_dir in data_dirs_from(data_home, home, data_dirs) {
+        let applications = std.path.join(data_dir, "applications")
+        push_unique(mut dirs, applications.clone())
+        push_unique(mut dirs, std.path.join(applications, "kde"))
+    }
+    dirs
+}
+
+/// Escanea los directorios dados buscando `*.desktop`, parsea cada uno y
+/// devuelve la lista ordenada y deduplicada. Un directorio ilegible se ignora.
+pub fn load_apps_from(dirs: [str]) -> Vec<loon.core.models.Item> needs { std.sys.Fs } {
+    let apps: Vec<loon.core.models.Item> = []
+    for dir in dirs {
+        let entries: Option<Vec<std.sys.DirEntry>> = try {
+            Option.Some(std.sys.Fs.list(dir.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        let .Some(entries) = entries else { continue }
+        for entry in move entries {
+            if !entry.name.ends_with(".desktop") {
+                continue
+            }
+            let path = std.path.join(dir.clone(), entry.name.clone())
+            let content: Option<str> = try {
+                Option.Some(std.sys.Fs.read_text(path.clone())?)
+            } catch {
+                _ => Option.None
+            }
+            let .Some(text) = content else { continue }
+            let item = parse_desktop(text, path)
+            if item is .Some(it) {
+                apps.push(it)
+            }
+        }
+    }
+    sort_and_dedup(mut apps)
+}
+
+/// Igual que `load_apps_from` pero resolviendo las raíces XDG del entorno.
+pub fn load_apps() -> Vec<loon.core.models.Item> needs { std.sys.Fs, std.sys.Env } {
+    let dirs = application_dirs_from(
+        std.sys.Env.var("XDG_DATA_HOME"),
+        std.sys.Env.var("HOME"),
+        std.sys.Env.var("XDG_DATA_DIRS"),
+    )
+    load_apps_from(dirs)
+}

@@ -1,0 +1,193 @@
+//! Pure daemon logic: IPC protocol, runtime paths and the visibility state
+//! machine replicating the Rust daemon (`src/main.rs`, `src/ui/mod.rs`).
+namespace loon.core.daemon
+
+/// Gracia tras presentar la superficie antes de aceptar un `leave` como pérdida
+/// de foco real (`src/ui/mod.rs:67`).
+pub const SETTLE_MS: u64 = 250u64
+/// Retardo del timeout de `connect_leave` antes de comprobar si la ventana
+/// sigue visible y sin foco (`src/ui/mod.rs:312`).
+pub const BLUR_CHECK_MS: u64 = 120u64
+
+@derive(Eq, Show)
+pub enum Request {
+    Toggle
+    Wallpapers
+}
+
+@derive(Eq, Show)
+pub enum ViewMode {
+    Apps
+    Wallpapers
+}
+
+/// Estado explícito de visibilidad del daemon. `Hidden` es el arranque y el
+/// resultado de toggle/Escape/blur; `Shown` guarda el instante de presentación
+/// (`SHOWN_AT`) y el timeout único de blur pendiente.
+@derive(Eq, Show)
+pub enum Visibility {
+    Hidden
+    Shown { shown_at_ms: u64, blur_due_ms: Option<u64> }
+}
+
+@derive(Eq, Show)
+pub enum VisibilityEffect {
+    None
+    Show { mode: ViewMode }
+    Hide
+}
+
+/// Equivalente a `cmd.arguments().iter().any(|a| a == "wallpapers")` de
+/// `src/main.rs:31-34`: cualquier argumento `wallpapers` pide modo fondos; el
+/// resto de invocaciones equivale a `toggle`.
+pub fn parse_args(args: [str]) -> Request {
+    for a in args {
+        if a == "wallpapers" {
+            return .Wallpapers
+        }
+    }
+    .Toggle
+}
+
+/// Protocolo de línea único del socket local: `toggle\n` o `wallpapers\n`.
+pub fn encode_request(req: Request) -> str {
+    match req {
+        .Toggle => "toggle\n"
+        .Wallpapers => "wallpapers\n"
+    }
+}
+
+/// Decodifica un mensaje completo del socket; trim absorbe `\n`/`\r\n` y
+/// cualquier otro contenido se rechaza (`.None`).
+pub fn decode_request(payload: str) -> Option<Request> {
+    let s = std.text.trim(payload)
+    if s == "toggle" {
+        .Some(.Toggle)
+    } else if s == "wallpapers" {
+        .Some(.Wallpapers)
+    } else {
+        .None
+    }
+}
+
+/// Directorio de runtime: `XDG_RUNTIME_DIR` si existe y no está vacío; si no,
+/// `~/.cache/loon-launch`; fallback `/tmp/loon-launch`. Mismo criterio que el
+/// socket D-Bus de la instancia única GTK (nunca rutas quemadas a un usuario).
+pub fn runtime_dir_from(runtime_dir: Option<str>, home: Option<str>) -> str {
+    if runtime_dir is .Some(dir) {
+        if !std.text.trim(dir.clone()).is_empty() {
+            return dir.clone()
+        }
+    }
+    if home is .Some(h) {
+        if !std.text.trim(h.clone()).is_empty() {
+            return std.path.join(h.clone(), ".cache/loon-launch")
+        }
+    }
+    "/tmp/loon-launch".clone()
+}
+
+/// Ruta pasada a `std.sys.Fs.try_lock_path`: std crea y bloquea el centinela
+/// hermano `<dir>/.loon-launch.lock` ligado al proceso (se libera al morir).
+pub fn lock_path(dir: str) -> str {
+    std.path.join(dir, "loon-launch")
+}
+
+/// Socket Unix local donde la primaria escucha y la secundaria envía la orden.
+pub fn socket_path(dir: str) -> str {
+    std.path.join(dir, "loon-launch.sock")
+}
+
+pub fn initial_visibility() -> Visibility {
+    .Hidden
+}
+
+pub fn is_visible(v: Visibility) -> bool {
+    match v {
+        .Hidden => false
+        .Shown { .. } => true
+    }
+}
+
+/// Presenta la ventana y reinicia la ventana de gracia (`SHOWN_AT`).
+pub fn show(v: Visibility, now_ms: u64) -> Visibility {
+    let _ = v
+    .Shown { shown_at_ms: now_ms, blur_due_ms: .None }
+}
+
+pub fn hide(v: Visibility) -> Visibility {
+    let _ = v
+    .Hidden
+}
+
+/// Aplica una orden IPC como `build_ui` de `src/ui/mod.rs:83-97`: si la ventana
+/// está visible, cualquier orden la oculta (toggle); si está oculta, `Toggle`
+/// abre en apps y `Wallpapers` abre en modo fondos.
+pub fn apply_request(v: Visibility, req: Request, now_ms: u64) -> (Visibility, VisibilityEffect) {
+    if is_visible(v) {
+        return (.Hidden, .Hide)
+    }
+    let mode: ViewMode = match req {
+        .Toggle => .Apps
+        .Wallpapers => .Wallpapers
+    }
+    (show(v, now_ms), .Show { mode })
+}
+
+/// Escape ejecuta `hide_window` de Rust (`src/ui/keys.rs:64-67`): oculta si
+/// estaba visible; si ya estaba oculta no hace nada.
+pub fn on_escape(v: Visibility) -> (Visibility, VisibilityEffect) {
+    if is_visible(v) {
+        (.Hidden, .Hide)
+    } else {
+        (.Hidden, .None)
+    }
+}
+
+/// Pérdida de foco (`connect_leave`): programa el timeout único de 120 ms.
+/// Un `Blur` sobre una ventana oculta se ignora (equivalente a `HIDING`/hide).
+pub fn on_blur(v: Visibility, now_ms: u64) -> Visibility {
+    match v {
+        .Hidden => .Hidden
+        .Shown { shown_at_ms, blur_due_ms: _ } => .Shown {
+            shown_at_ms: shown_at_ms
+            blur_due_ms: .Some(now_ms + BLUR_CHECK_MS)
+        }
+    }
+}
+
+/// Recuperar foco antes del timeout cancela la pérdida de foco pendiente
+/// (en Rust el timeout comprueba `win.is_active()` y no oculta).
+pub fn on_focus(v: Visibility) -> Visibility {
+    match v {
+        .Hidden => .Hidden
+        .Shown { shown_at_ms, blur_due_ms: _ } => .Shown {
+            shown_at_ms: shown_at_ms
+            blur_due_ms: .None
+        }
+    }
+}
+
+/// Avanza el timeout de blur: al vencer, oculta sólo si sigue visible sin foco
+/// y `now - SHOWN_AT >= SETTLE_MS`; si no llegó a settle, el timeout único
+/// termina sin reintento (`now_shown >= SETTLE` como `ui/mod.rs:313-320`).
+pub fn on_tick(v: Visibility, now_ms: u64) -> Visibility {
+    match v {
+        .Hidden => .Hidden
+        .Shown { shown_at_ms, blur_due_ms } => match blur_due_ms {
+            .None => .Shown { shown_at_ms: shown_at_ms, blur_due_ms: .None }
+            .Some(due_ms) => {
+                if now_ms >= due_ms {
+                    let settled = now_ms >= shown_at_ms && (now_ms - shown_at_ms) >= SETTLE_MS
+                    if settled {
+                        .Hidden
+                    } else {
+                        .Shown { shown_at_ms: shown_at_ms, blur_due_ms: .None }
+                    }
+                } else {
+                    .Shown { shown_at_ms: shown_at_ms, blur_due_ms: .Some(due_ms) }
+                }
+            }
+        }
+    }
+}

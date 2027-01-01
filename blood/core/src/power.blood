@@ -1,0 +1,81 @@
+//! Detección de capacidades del host para el menú de poder.
+//! Referencia Rust: `src/power.rs`. La decisión pura (`can_hibernate`,
+//! `has_adequate_swap`, `mem_total_kib`) no toca `/proc`; solo
+//! `host_can_hibernate` lee `/proc` vía `std.sys.Fs`.
+
+namespace loon.core.power
+
+/// Decide con datos ya leídos: existe un swap no-zram >= RAM (o cualquiera si
+/// `mem_total_kib == 0`).
+pub fn can_hibernate(swaps: str, mem_total_kib: u64) -> bool {
+    has_adequate_swap(mem_total_kib, swaps)
+}
+
+/// `MemTotal` de `/proc/meminfo`, en KiB.
+pub fn mem_total_kib(meminfo: str) -> Option<u64> {
+    for line in meminfo.lines() {
+        if line.starts_with("MemTotal:") {
+            let rest = line["MemTotal:".len()..line.len()].clone()
+            for tok in std.text.split_whitespace(rest) {
+                let parsed: Option<u64> = try {
+                    Option.Some(std.num.parse_u64(tok)?)
+                } catch {
+                    _ => Option.None
+                }
+                if parsed is .Some(v) {
+                    return .Some(v)
+                }
+                break
+            }
+        }
+    }
+    .None
+}
+
+/// Algún swap que no sea zram y que cubra la RAM.
+pub fn has_adequate_swap(mem_kib: u64, swaps: str) -> bool {
+    for line in swaps.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 2 {
+            continue
+        }
+        let device = fields[0]
+        if device == "Filename" {
+            continue
+        }
+        let kind = fields[1]
+        if kind != "partition" && kind != "file" {
+            continue
+        }
+        let size_kib: u64 = if fields.len() >= 3 {
+            try {
+                std.num.parse_u64(fields[2])?
+            } catch {
+                _ => 0
+            }
+        } else {
+            0
+        }
+        let is_disk = !device.starts_with("/dev/zram")
+        let big_enough = mem_kib == 0 || size_kib >= mem_kib
+        if is_disk && big_enough {
+            return true
+        }
+    }
+    false
+}
+
+/// Lee `/proc/swaps` y `/proc/meminfo` de este host y decide.
+pub fn host_can_hibernate() -> bool needs { std.sys.Fs } {
+    let swaps: str = try {
+        std.sys.Fs.read_text("/proc/swaps")?
+    } catch {
+        _ => ""
+    }
+    let meminfo: str = try {
+        std.sys.Fs.read_text("/proc/meminfo")?
+    } catch {
+        _ => ""
+    }
+    can_hibernate(swaps, mem_total_kib(meminfo) ?? 0)
+}
