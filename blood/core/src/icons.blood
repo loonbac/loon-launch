@@ -23,6 +23,7 @@ pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
     let file = std.text.concat(icon.clone(), ".png")
     for root in roots {
         out.push(std.path.join(std.path.join(root.clone(), "pixmaps"), file.clone()))
+        out.push(std.path.join(std.path.join(root.clone(), "icons"), file.clone()))
         let hicolor = std.path.join(std.path.join(root.clone(), "icons"), "hicolor")
         for category in HICOLOR_CATEGORIES {
             for size in HICOLOR_SIZES {
