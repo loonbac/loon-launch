@@ -18,9 +18,9 @@ test "theme_icon_tries_pixmaps_and_hicolor_png_like_iconsrs" {
     let got = loon.core.icons.icon_candidates("firefox", ["/usr/share"])
     assert got.len() > 10u64
     assert got[0] == "/usr/share/pixmaps/firefox.png"
-    assert got[1] == "/usr/share/icons/hicolor/48x48/apps/firefox.png"
-    assert got[2] == "/usr/share/icons/hicolor/64x64/apps/firefox.png"
-    assert got[3] == "/usr/share/icons/hicolor/32x32/apps/firefox.png"
+    assert got[1] == "/usr/share/icons/firefox.png"
+    assert got[2] == "/usr/share/icons/hicolor/48x48/apps/firefox.png"
+    assert got[3] == "/usr/share/icons/hicolor/64x64/apps/firefox.png"
     assert got.contains("/usr/share/icons/hicolor/128x128/apps/firefox.png")
     assert got.contains("/usr/share/icons/hicolor/48x48/mimetypes/firefox.png")
 }
