@@ -122,7 +122,14 @@ stdenv.mkDerivation {
     "
     else
       export BLOOD_LLVM_BIN="${lld}/bin"
-      export PATH="${lib.makeBinPath [ lld clang ]}:$PATH"
+      # Blood pide el linker como ld.lld-<major de clang> y el wrapper de
+      # nixpkgs lo rechaza si ese nombre no está en PATH: se enlaza el
+      # ld.lld de Nix con los nombres versionados que Blood puede pedir.
+      mkdir -p "$TMPDIR/lld-links"
+      for v in 14 15 16 17 18 19 20 21 22; do
+        ln -sf "${lld}/bin/ld.lld" "$TMPDIR/lld-links/ld.lld-$v"
+      done
+      export PATH="$TMPDIR/lld-links:${lib.makeBinPath [ lld clang ]}:$PATH"
       cd blood
       ${bloodToolchain}/blood build loon_launch.main -o "$TMPDIR/loon-launch"
       cd ..
