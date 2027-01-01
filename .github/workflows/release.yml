@@ -1,236 +1,99 @@
-# ─────────────────────────────────────────────────────────────────────────────
-# Release de loon-launch: instalable sin Nix en cualquier distro de Linux.
+# Release de loon-launch (Blood): publica el tarball portable en GitHub Releases.
 #
-# Publica los tres artefactos de odd/tasks/distribucion-multidistro.md (T5):
-#  - tarball portable, para Arch o instalación manual (S3)
-#  - .deb, para Debian y Ubuntu (S4)
-#  - .rpm, para Fedora (S4)
+# Sistema tomado de PORT: la puerta es el workflow reutilizable
+# `ci-blood.yml` (checks completos + empaquetado + subida del artifact);
+# este workflow solo baja ese artifact y lo adjunta a la release.
 #
-# Hardening, igual que el resto de workflows del repo:
-#  - acciones fijadas a SHA completo, nunca una etiqueta móvil
-#  - solo acciones de GitHub, sin terceros
-#  - permisos mínimos: contents: read, y solo el job final escribe
-#  - no corre en pull_request, así que jamás ejecuta código no confiable
+# Disparo: push de un tag v* o workflow_dispatch con input `tag` (tag
+# existente). El tag debe coincidir con LOON_LAUNCH_VERSION de
+# scripts/version.sh (si no, el job de publicación falla a propósito:
+# primero se bumpea la versión en el árbol, se commitea, y recién
+# entonces se taggea).
 #
-# La publicación usa el `gh` CLI que ya viene en el runner en vez de una acción
-# de terceros: cada dependencia externa es superficie de ataque.
-# ─────────────────────────────────────────────────────────────────────────────
+# Hardening igual que ci-blood.yml: acciones fijadas a SHA completo,
+# solo actions/* oficiales, publish es el único job con escritura.
 
 name: release
 
 on:
-  # Un tag vX.Y.Z es la decisión de publicar. El disparo manual sirve para
-  # rehacer los artefactos sin mover un tag ya publicado.
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag existente a publicar (p. ej. v0.2.0); debe coincidir con LOON_LAUNCH_VERSION"
+        required: true
+        type: string
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  # El binario se compila en Docker contra Debian 12 (glibc 2.36, el suelo que
-  # cubre Debian 12+, Ubuntu 22.04+, Fedora 36+ y Arch) y de ahí salen los tres
-  # paquetes. Docker viene preinstalado en los runners de Ubuntu, así que el
-  # resultado no depende del toolchain de nadie.
-  build:
-    name: compilar y empaquetar
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
+  checks:
+    uses: ./.github/workflows/ci-blood.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
 
-    steps:
-      # v4
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
-      # Deja target/portable/bin/loon-launch y la layer-shell vendida. Aborta si
-      # el binario conserva dependencias sin resolver.
-      - name: Compilar binario portable
-        run: ./scripts/build-portable.sh
-
-      # Los tres paquetes se arman desde ese mismo binario ya construido: los
-      # scripts de empaquetado no recompilan, así que release y paquete no
-      # pueden divergir.
-      - name: Paquete tarball portable
-        run: ./scripts/package.sh tarball
-
-      - name: Paquete Debian (.deb)
-        run: ./scripts/package.sh deb
-
-      - name: Paquete Fedora (.rpm)
-        run: ./scripts/package.sh rpm
-
-      # ── Blood (T6b) — ADITIVO ────────────────────────────────────────────
-      # No cambia ningún paso/artefacto Rust anterior: instala la toolchain
-      # Blood 0.0.30 (mismo tarball/hash que nix/blood-package.nix),
-      # empaqueta el tarball Blood y el upload existente ya sube dist/*.tar.gz.
-      - name: Instalar toolchain Blood 0.0.30
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          # clang >= 19 (Ubuntu 24.04 trae 18, sin #embed C23): igual que PORT
-          # ci-blood.yml; reintentos por caídas transitorias de apt.llvm.org.
-          ok=""
-          for i in 1 2 3; do
-            if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/llvm.gpg; then ok=1; break; fi
-            sleep 5
-          done
-          [ -n "$ok" ]
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang-20 lld-20 patchelf ca-certificates curl \
-            libgraphite2-3 libvulkan1 libwayland-client0 libxkbcommon0 \
-            libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 \
-            libffi8 libxau6 libxdmcp6 libglib2.0-0t64 libexpat1 zlib1g \
-            libbz2-1.0 libpng16-16t64 libbrotli1 libpcre2-8-0
-          sudo ln -sf "$(command -v clang-20)" /usr/local/bin/clang
-          sudo ln -sf "$(command -v ld.lld-20)" /usr/local/bin/ld.lld
-          mkdir -p "$HOME/.blood/toolchains/v0.0.30"
-          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/blood-0.0.30.tar.gz \
-            https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz
-          expected="$(printf '%s' 'Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=' | base64 -d | od -An -tx1 | tr -d ' \n')"
-          actual="$(sha256sum /tmp/blood-0.0.30.tar.gz | cut -d' ' -f1)"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::sha256 de Blood no coincide: $actual != $expected"
-            exit 1
-          fi
-          tar -xzf /tmp/blood-0.0.30.tar.gz -C "$HOME/.blood/toolchains/v0.0.30"
-          chmod +x "$HOME/.blood/toolchains/v0.0.30/blood" "$HOME/.blood/toolchains/v0.0.30/blood-dev"
-
-      - name: Paquete tarball portable Blood
-        env:
-          BLOOD_CC: clang-20
-        run: ./scripts/package-portable-blood.sh
-
-      # v6
-      - name: Subir artefactos
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: release-packages
-          path: |
-            dist/*.tar.gz
-            dist/*.deb
-            dist/*.rpm
-          if-no-files-found: error
-
-  # Portón de la release: cada artefacto se instala de verdad en un contenedor
-  # limpio (tarball en Debian, .deb con apt, .rpm con dnf), se comprueba que
-  # `ldd` no deje nada sin resolver y el wrapper debe sobrevivir 5 s bajo Xvfb.
-  # Un paquete que instala pero no arranca no llega a publicarse.
-  test:
-    name: probar la instalación
-    runs-on: ubuntu-latest
-    needs: [build]
-    timeout-minutes: 45
-    permissions:
-      contents: read
-
-    steps:
-      # v4
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
-      # test-install.sh lee los paquetes de dist/, así que los artefactos del
-      # job anterior se bajan a esa misma ruta.
-      # v6
-      - name: Recolectar artefactos
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
-        with:
-          name: release-packages
-          path: dist
-
-      - name: Probar instalación en contenedores limpios
-        run: ./scripts/test-install.sh
-
-  publish:
+  release:
     name: publicar release
-    runs-on: ubuntu-latest
-    needs: [test]
-    # Solo un tag v* publica; el disparo manual se queda en verificación.
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: checks
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Único job con permiso de escritura.
     permissions:
       contents: write
 
     steps:
-      # `gh release create` invoca git internamente: sin checkout no hay
-      # repositorio y falla (`failed to run git`). El código no se usa más.
-      # v6
-      - name: Contexto del repo para gh
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-
-      - name: Recolectar artefactos
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+      - name: Checkout del tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          name: release-packages
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Bajar tarball portable
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: loon-launch-portable-linux-x86_64
           path: dist
 
-      - name: Publicar
+      - name: Publicar en GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          # Selección explícita por extensión, nunca un find genérico sobre
-          # dist/: el job de build solo subió esos tres patrones, así que no
-          # puede colarse un artefacto intermedio del empaquetado.
-          FILES=""
-          for pattern in 'dist/*.tar.gz' 'dist/*.deb' 'dist/*.rpm'; do
-            found=0
-            for f in $pattern; do
-              [ -f "$f" ] || continue
-              FILES="$FILES $f"
-              found=1
-            done
-            if [ "$found" -eq 0 ]; then
-              echo "::error::falta el artefacto $pattern"
-              exit 1
-            fi
-          done
-          FILES="${FILES# }"
-          echo "Publicando: $FILES"
-          gh release create "${GITHUB_REF_NAME}" $FILES \
-            --title "loon-launch ${GITHUB_REF_NAME}" \
+          source scripts/version.sh
+          if [ "$TAG" != "v$LOON_LAUNCH_VERSION" ]; then
+            echo "::error::el tag $TAG no coincide con LOON_LAUNCH_VERSION=$LOON_LAUNCH_VERSION (scripts/version.sh)"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::la release $TAG ya existe; no se sobrescribe"
+            exit 1
+          fi
+          gh release create "$TAG" dist/loon-launch-blood-*-x86_64-linux.tar.gz \
+            --title "loon-launch $TAG" \
             --generate-notes \
             --notes "$(cat <<'NOTES'
           ## Instalación
 
-          **Debian / Ubuntu**
-          ```bash
-          sudo apt install ./loon-launch-<version>.deb
-          ```
-
-          **Fedora**
-          ```bash
-          sudo dnf install ./loon-launch-<version>.rpm
-          ```
-
-          **Arch y otras distribuciones (tarball portable)**
-          ```bash
-          # opcional: ffmpeg, para las miniaturas de vídeo
-          sudo pacman -S gtk4 libadwaita
-          tar -xzf loon-launch-<version>-x86_64-linux.tar.gz
-          ```
-          Dentro del tarball, `INSTALL.txt` explica las dependencias de cada
-          distro y cómo dejarlo instalado.
-
-          **Nix (cualquier distro, sin descargar nada a mano)**
+          **Nix (recomendado)**
           ```bash
           nix profile install github:loonbac/loon-launch
           loon-launch
           ```
           En NixOS basta con el módulo: `programs.loon-launch.enable = true`.
+
+          **Tarball portable (cualquier distro)**
+          ```bash
+          tar -xzf loon-launch-blood-<VERSION>-x86_64-linux.tar.gz
+          cd loon-launch-blood-<VERSION>-x86_64-linux
+          ./INSTALL.txt
+          ```
+          # opcional: ffmpeg, para las miniaturas de vídeo
+          # dependencias del sistema: gtk4/libadwaita ya no hacen falta;
+          # el binario trae sus librerías en `lib/` (rpath $ORIGIN/../lib).
+
+          > Desde esta versión el binario es Blood (`.#loon-launch-blood` en Nix,
+          > también publicado en la caché `loon-flakes`).
           NOTES
           )"

@@ -1,0 +1,145 @@
+# CI de Blood de loon-launch (reutilizable).
+#
+# Patrón tomado de PORT (`.github/workflows/ci-blood.yml`, PRs #92-#95):
+# valida el workspace Blood (check + test), compila un binario de humo y
+# empaqueta el tarball portable subiéndolo como artifact. Lo consume
+# `release.yml` (job `checks`) y puede correrse a mano con workflow_dispatch
+# para validar el árbol sin publicar.
+#
+# Hardening igual que el repo: acciones fijadas a SHA completo, solo
+# actions/* oficiales, permisos mínimos, persist-credentials: false.
+# Blood 0.0.30 fijado por tarball + sha256 archivado en el paso de toolchain.
+
+name: CI (Blood)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Ref a compilar (tag o rama)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref a compilar (tag o rama)"
+        required: true
+        type: string
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  blood:
+    name: blood / ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Instalar clang, lld y librerías de runtime
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # clang >= 19 (Ubuntu 24.04 trae 18, sin #embed C23): igual que PORT;
+          # reintentos por caídas transitorias de apt.llvm.org.
+          ok=""
+          for i in 1 2 3; do
+            if curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/llvm.gpg; then ok=1; break; fi
+            sleep 5
+          done
+          [ -n "$ok" ]
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-20 lld-20 patchelf ca-certificates curl \
+            libgraphite2-3 libvulkan1 libwayland-client0 libxkbcommon0 \
+            libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 \
+            libffi8 libxau6 libxdmcp6 libglib2.0-0t64 libexpat1 zlib1g \
+            libbz2-1.0 libpng16-16t64 libbrotli1 libpcre2-8-0
+          sudo ln -sf "$(command -v clang-20)" /usr/local/bin/clang
+          sudo ln -sf "$(command -v ld.lld-20)" /usr/local/bin/ld.lld
+
+      - name: Instalar Blood 0.0.30
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.blood/toolchains/v0.0.30"
+          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/blood-0.0.30.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz
+          expected="$(printf '%s' 'Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=' | base64 -d | od -An -tx1 | tr -d ' \n')"
+          actual="$(sha256sum /tmp/blood-0.0.30.tar.gz | cut -d' ' -f1)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::sha256 de Blood no coincide: $actual != $expected"
+            exit 1
+          fi
+          tar -xzf /tmp/blood-0.0.30.tar.gz -C "$HOME/.blood/toolchains/v0.0.30"
+          chmod +x "$HOME/.blood/toolchains/v0.0.30/blood" "$HOME/.blood/toolchains/v0.0.30/blood-dev"
+
+      - name: Caché del workspace de Blood
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/blood
+          key: ${{ runner.os }}-blood-0.0.30-${{ hashFiles('blood/package.lock', 'blood/workspace.blood', 'blood/**/package.blood') }}
+          restore-keys: |
+            ${{ runner.os }}-blood-0.0.30-
+
+      - name: Validar workspace Blood
+        run: |
+          set -euo pipefail
+          export BLOOD_CC="$(command -v clang-20)"
+          export BLOOD_TOOLCHAIN=local
+          export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/blood/vendor/ui/pkg/ui/linux/third_party/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # Copia de las libs vendorizadas fuera del workspace registrada en
+          # el loader (mismo patrón que PORT): los binarios nativos de
+          # `blood test` resuelven libwgpu_native.so sin depender del env.
+          mkdir -p "$RUNNER_TEMP/loon-libs"
+          cp -a "$GITHUB_WORKSPACE/blood/vendor/ui/pkg/ui/linux/third_party/libs/." "$RUNNER_TEMP/loon-libs/"
+          echo "$RUNNER_TEMP/loon-libs" | sudo tee /etc/ld.so.conf.d/loon-launch-blood-vendor.conf >/dev/null
+          sudo ldconfig
+          cd blood
+          blood check
+          blood test
+
+      - name: Compilar binario de humo
+        run: |
+          set -euo pipefail
+          export BLOOD_CC="$(command -v clang-20)"
+          export BLOOD_TOOLCHAIN=local
+          export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
+          bash scripts/build-blood.sh /tmp/loon-launch-blood-smoke
+          # El binario es un daemon Wayland (sin --version): el humo es que
+          # compila y que sus dependencias se resuelven con las libs del vendor.
+          if LD_LIBRARY_PATH="$GITHUB_WORKSPACE/blood/vendor/ui/pkg/ui/linux/third_party/libs" ldd /tmp/loon-launch-blood-smoke | grep -q "not found"; then
+            echo "::error::quedan librerías sin resolver en el binario de humo"
+            exit 1
+          fi
+
+      - name: Empaquetar tarball portable
+        run: |
+          set -euo pipefail
+          export BLOOD_CC=clang-20
+          export BLOOD_TOOLCHAIN=local
+          export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
+          bash scripts/package-portable-blood.sh
+          rm -rf /tmp/portable-test && mkdir -p /tmp/portable-test
+          tar -xzf dist/loon-launch-blood-*-x86_64-linux.tar.gz -C /tmp/portable-test
+          if env -u LD_LIBRARY_PATH ldd /tmp/portable-test/loon-launch-blood-*/bin/loon-launch.real | grep -q "not found"; then
+            echo "::error::quedan librerías sin resolver en el tarball portable"
+            exit 1
+          fi
+
+      - name: Subir tarball portable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: loon-launch-portable-linux-x86_64
+          path: dist/loon-launch-blood-*-x86_64-linux.tar.gz
+          if-no-files-found: error

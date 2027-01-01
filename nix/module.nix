@@ -7,7 +7,7 @@
 #   programs.loon-launch.enable = true;
 #
 # Sin overlay ni `specialArgs`: el paquete se evalúa con el nixpkgs del
-# sistema que importa el módulo (`pkgs.callPackage ../default.nix`).
+# sistema que importa el módulo (`pkgs.callPackage ./blood-package.nix`).
 { config, lib, pkgs, ... }:
 
 let
@@ -19,7 +19,7 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../default.nix { };
+      default = pkgs.callPackage ./blood-package.nix { };
       description = "Paquete loon-launch a instalar y ejecutar como servicio.";
     };
 
