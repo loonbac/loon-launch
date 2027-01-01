@@ -23,6 +23,7 @@ pub enum Msg {
     EnterReleased
     HoldTick
     CellClick(i32)
+    WallpaperPick(i32)
     WheelScroll(i32)
     Hide
 }
@@ -40,6 +41,11 @@ struct State {
     /// Texturas de iconos subidas al renderer: `item.icon` -> `ImageId`
     /// (vacío si el PNG no se pudo resolver/decodificar, la celda cae a texto).
     icon_images: Map<str, ui.ImageId>
+    /// Miniaturas de fondos subidas: `item.icon` -> `ImageId`.
+    thumb_images: Map<str, ui.ImageId>
+    /// Posición animada del carrusel (`carousel.position` de Rust):
+    /// se interpola hacia la selección con wrap vía nearest_destination.
+    carousel_pos: f64
     /// Columna inicial de la ventana visible de 3x5 celdas (scroll horizontal
     /// por selección, espejo de `grid.rs` + `layout.rs`).
     grid_offset: i32
@@ -77,6 +83,8 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         pinned_accent: pinned
         visibility: loon.core.daemon.initial_visibility()
         icon_images: Map.new<str, ui.ImageId>()
+        thumb_images: Map.new<str, ui.ImageId>()
+        carousel_pos: 0.0
         grid_offset: 0
         header_dir: header_dir
         headers: headers
@@ -242,6 +250,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let name_clip = v.style(ui.Style { clip_children: true })
     let empty_style = v.style(ui.Style { color: .Some(muted) })
     let bar_style = v.style(ui.Style { bg: .Some(bg), radius: 2.0 })
+    let slide_ph = v.style(ui.Style { bg: .Some(surface), radius: 4.0, clip_children: true })
     let normal_label = v.style(ui.Style {
         color: .Some(muted)
         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
@@ -345,18 +354,48 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             // modo fondos el foco inicial va aquí (equivalente al
             // `grid_refs.scrolled.grab_focus()` de `src/ui/mod.rs:420-433`) y
             // nunca queda en el campo de búsqueda.
-            v.col("items", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.stack("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if s.screen.shown.is_empty() {
                     v.text("empty", empty_text, empty_style)
                 } else {
-                    for i in 0..s.screen.shown.len() {
-                        let item = s.screen.shown[i]
-                        let sel = i.to_i32() == s.screen.selected
-                        let row_style = if sel { active } else { normal }
-                        let label_style = if sel { active_label } else { normal_label }
-                        v.col_ix(i, ui.Box { w: .Fill, gap: 2.0, style: row_style }) { mut v =>
-                            v.text("name", item.name.clone(), label_style)
-                            v.text("path", item.media_path.clone(), label_style)
+                    let geoms = loon.core.carousel.geometries_at(
+                        s.screen.shown.len(),
+                        s.carousel_pos,
+                        1400.0,
+                        590.0,
+                    )
+                    v.row("carousel", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 475.0 }
+                        gap: 0.0
+                        align: .Center
+                        justify: .Center
+                    }) { mut v =>
+                        for g in geoms {
+                            let item = s.screen.shown[g.index.to_u64()]
+                            let img = if item.icon.is_empty() {
+                                ui.ImageId.none()
+                            } else {
+                                s.thumb_images.lookup(item.icon.clone()) ?? ui.ImageId.none()
+                            }
+                            v.stack_at("slide", g.index.to_u64(), ui.Box {
+                                w: .Fixed { pt: g.width.to_f32() }
+                                h: .Fixed { pt: g.height.to_f32() }
+                                style: slide_ph
+                            }) { mut v =>
+                                v.on_click(.WallpaperPick(g.index))
+                                if !img.is_none() {
+                                    v.image(
+                                        "thumb",
+                                        ui.Size { w: g.width.to_f32(), h: g.height.to_f32() },
+                                        img,
+                                    )
+                                } else {
+                                    v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.text("name", item.name.clone(), normal_label)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -592,6 +631,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 return run_item(mut s, item, move cmds)
             }
         }
+.WallpaperPick(index) => {
+            if index < 0 || index.to_u64() >= s.screen.shown.len() {
+                return move cmds
+            }
+            if index == s.screen.selected {
+                let .Some(item) = loon_launch.state.Screen.selected_item(s.screen) else {
+                    return move cmds
+                }
+                return run_item(mut s, item, move cmds)
+            }
+            s.hold = .Idle
+            s.screen.selected = index
+        }
         .CellClick(index) => {
             if s.screen.wallpaper_mode {
                 return move cmds
@@ -727,6 +779,10 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
         state.screen.all_apps.clone(),
         state.screen.power.clone(),
     )
+    state.thumb_images = loon_launch.icons.load_thumb_images(
+        mut sh,
+        state.screen.wallpapers.clone(),
+    )
     let text = ui.OutlineText { advance: 8.0 }
 
     // Primer frame oculto (`start_hidden`): registra el control del campo.
@@ -806,6 +862,10 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
                 let fresh_wallpapers = loon.core.wallpapers.load_wallpapers()
                 loon_launch.wallpapers.spawn_missing_thumbnails(fresh_wallpapers.clone())
                 state.screen.refresh_on_present(fresh_apps, fresh_power, fresh_wallpapers)
+                state.thumb_images = loon_launch.icons.load_thumb_images(
+                    mut sh,
+                    fresh_wallpapers.clone(),
+                )
                 if state.screen.wallpaper_mode {
                     state.screen.wallpaper_static = false
                     state.screen.selected = 0
@@ -860,6 +920,25 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
         if center_due_2 != 0u64 && now >= center_due_2 {
             center_due_2 = 0u64
             let _ = loon_launch.launch.spawn_exec(CENTER_SHELL)
+        }
+        // 5c) Animación del carrusel: la posición sigue a la selección con
+        // wrap (nearest_destination) a cadencia del loop; al llegar se fija.
+        if state.screen.wallpaper_mode && !state.screen.shown.is_empty() {
+            let target = loon.core.carousel.nearest_destination(
+                state.carousel_pos,
+                state.screen.selected,
+                state.screen.shown.len().to_f64(),
+            )
+            let diff = target - state.carousel_pos
+            if std.f64.abs(diff) > 0.001 {
+                state.carousel_pos = state.carousel_pos + diff * 0.18
+                scene.invalidate()
+            } else if state.carousel_pos != target {
+                state.carousel_pos = target
+                scene.invalidate()
+            }
+        } else {
+            state.carousel_pos = state.screen.selected.to_f64()
         }
         // 6) Frame y presentación.
         let kind = scene.step_host_with(state, mut sh, draw)

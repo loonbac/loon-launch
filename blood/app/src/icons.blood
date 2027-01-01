@@ -86,3 +86,15 @@ priv fn load_one(mut sh: ui.Window, mut out: Map<str, ui.ImageId>, icon: str) ne
     let .Some(id) = id_opt else { return }
     out.insert(icon.clone(), move id)
 }
+
+/// Miniaturas de fondos: `item.icon` (ruta de caché T4) -> `ImageId`.
+pub fn load_thumb_images(
+    mut sh: ui.Window,
+    items: [loon.core.models.Item],
+) -> Map<str, ui.ImageId> needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    let out = Map.new<str, ui.ImageId>()
+    for item in items {
+        load_one(mut sh, mut out, item.icon.clone())
+    }
+    out
+}
