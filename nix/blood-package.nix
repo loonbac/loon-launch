@@ -94,6 +94,10 @@ stdenv.mkDerivation {
     # `unshare -Urm` da root con un mount ns privado. El workspace queda en
     # /build/$SRC y el store en /nix. Mismo patrón que
     # `~/Proyectos/port/flake.nix:153-189`.
+    # Fallback sin user namespaces (runners de GitHub recientes lo deniegan:
+    # `write failed /proc/self/uid_map`): build directo sin chroot, que
+    # requiere sandbox = false en el nix de CI (el host tiene /lib64).
+    if unshare -Urm true 2>/dev/null; then
     unshare -Urm bash -c "
       set -e
       R=\"$TMPDIR/root\"
@@ -116,6 +120,13 @@ stdenv.mkDerivation {
         ${bloodToolchain}/blood build loon_launch.main -o /build/loon-launch
       '
     "
+    else
+      export BLOOD_LLVM_BIN="${lld}/bin"
+      export PATH="${lib.makeBinPath [ lld clang ]}:$PATH"
+      cd blood
+      ${bloodToolchain}/blood build loon_launch.main -o "$TMPDIR/loon-launch"
+      cd ..
+    fi
     runHook postBuild
   '';
 

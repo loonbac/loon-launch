@@ -44,7 +44,10 @@ jobs:
           export HOME="$HOME_DIR"
           export NIX_INSTALL_DIR="$HOME_DIR/.nix"
           mkdir -p "$HOME_DIR/.config/nix"
-          printf '%s\n' 'experimental-features = nix-command flakes' 'build-users-group =' 'sandbox = true' > "$HOME_DIR/.config/nix/nix.conf"
+          printf '%s\n' 'experimental-features = nix-command flakes' 'build-users-group =' '# sandbox = false: los runners de GitHub deniegan user namespaces
+            # (unshare del build de Blood falla); el build de CI es efímero
+            # y compila solo este repo con toolchain fijada por hash.
+            sandbox = false' > "$HOME_DIR/.config/nix/nix.conf"
           if [ "$(id -u)" = "0" ]; then mkdir -p /nix && chown root /nix; elif ! command -v sudo >/dev/null 2>&1; then echo "::error::ni root ni sudo: no se puede preparar /nix"; exit 1; fi
           packages=""; command -v curl >/dev/null 2>&1 || packages="$packages curl ca-certificates "; command -v xz >/dev/null 2>&1 || packages="$packages xz "
           if [ -n "$packages" ]; then if command -v apt-get >/dev/null 2>&1; then packages="${packages//xz /xz-utils }"; sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends $packages; elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y -q $packages; else echo "::error::faltan herramientas basicas: $packages"; exit 1; fi; fi
