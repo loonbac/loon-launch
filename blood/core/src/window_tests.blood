@@ -1,0 +1,101 @@
+namespace loon.core.window_tests
+
+priv fn near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.000001
+}
+
+test "window_constants_mirror_layout_and_mod_rs" {
+    assert loon.core.grid.WIN_W == 550
+    assert loon.core.grid.WIN_H == 372
+    assert loon.core.window.WP_WIN_W == 1400
+    assert loon.core.window.WP_WIN_H == 590
+    assert loon.core.window.EDGE_MARGIN == 80
+    assert loon.core.window.TITLE_APPS == "loon-launch"
+    assert loon.core.window.TITLE_WALLPAPERS == "loon-wallpaper-picker"
+    assert loon.core.window.FADE_OUT_MS == 110u64
+    assert loon.core.window.FADE_IN_MS == 280u64
+    assert loon.core.window.CENTER_DELAY_1_MS == 120u64
+    assert loon.core.window.CENTER_DELAY_2_MS == 260u64
+}
+
+test "wallpaper_window_size_large_output_clamps_to_wp_max" {
+    let (w, h) = loon.core.window.wallpaper_window_size(2560, 1440)
+    assert w == 1400 && h == 590
+    let (w2, h2) = loon.core.window.wallpaper_window_size(1920, 1080)
+    assert w2 == 1400 && h2 == 590
+}
+
+test "wallpaper_window_size_medium_output_uses_margin_clamp" {
+    // 1280-80=1200 (<1400); 720-80=640 -> clamp a 590.
+    let (w, h) = loon.core.window.wallpaper_window_size(1280, 720)
+    assert w == 1200 && h == 590
+    // Rotación vertical: 1080-80=1000; 1920-80=1840 -> 590.
+    let (vw, vh) = loon.core.window.wallpaper_window_size(1080, 1920)
+    assert vw == 1000 && vh == 590
+}
+
+test "wallpaper_window_size_small_output_uses_both_margins" {
+    let (w, h) = loon.core.window.wallpaper_window_size(800, 600)
+    assert w == 720 && h == 520
+}
+
+test "wallpaper_window_size_tiny_and_zero_output_clamp_to_app_minimums" {
+    let (w1, h1) = loon.core.window.wallpaper_window_size(500, 300)
+    assert w1 == 550 && h1 == 372
+    let (w0, h0) = loon.core.window.wallpaper_window_size(0, 0)
+    assert w0 == 550 && h0 == 372
+    let (wn, hn) = loon.core.window.wallpaper_window_size(-100, -50)
+    assert wn == 550 && hn == 372
+}
+
+test "fade_out_110ms_ease_in_cubic" {
+    assert near(loon.core.window.fade_alpha(.Idle, 0u64), 1.0)
+    assert loon.core.window.fade_done(.Idle, 0u64)
+    // Out desde 1000: en 1000 aún 1; a 1055 (t=0.5) easeIn=0.125 -> 0.875.
+    assert near(loon.core.window.fade_alpha(.Out { start_ms: 1000u64 }, 1000u64), 1.0)
+    assert near(loon.core.window.fade_alpha(.Out { start_ms: 1000u64 }, 1055u64), 0.875)
+    assert near(loon.core.window.fade_alpha(.Out { start_ms: 1000u64 }, 1110u64), 0.0)
+    assert !loon.core.window.fade_done(.Out { start_ms: 1000u64 }, 1109u64)
+    assert loon.core.window.fade_done(.Out { start_ms: 1000u64 }, 1110u64)
+}
+
+test "fade_in_280ms_ease_out_cubic" {
+    assert near(loon.core.window.fade_alpha(.In { start_ms: 2000u64 }, 2000u64), 0.0)
+    // t=0.5: easeOut = 1 - 0.5^3 = 0.875.
+    assert near(loon.core.window.fade_alpha(.In { start_ms: 2000u64 }, 2140u64), 0.875)
+    assert near(loon.core.window.fade_alpha(.In { start_ms: 2000u64 }, 2280u64), 1.0)
+    assert !loon.core.window.fade_done(.In { start_ms: 2000u64 }, 2279u64)
+    assert loon.core.window.fade_done(.In { start_ms: 2000u64 }, 2280u64)
+}
+
+test "parse_logical_size_mirrors_niri_focused_output" {
+    let output = "Output \"monitor\" (HDMI-A-1)\n  Logical size: 1080x1920\n  Scale: 1\n"
+    let got = loon.core.window.parse_logical_size(output)
+    let .Some(pair) = got else { assert false; return }
+    let (w, h) = pair
+    assert w == 1080 && h == 1920
+    assert loon.core.window.parse_logical_size("no output") is .None
+    assert loon.core.window.parse_logical_size("Logical size: axb") is .None
+}
+
+test "niri_window_id_finds_wallpaper_picker_by_title_and_app_id" {
+    let windows = "Window ID 12: \"Terminal\"\n  Title: \"shell\"\n  App ID: \"foot\"\n\nWindow ID 42: \"loon-wallpaper-picker\"\n  Title: \"loon-wallpaper-picker\"\n  App ID: \"dev.loonbac.loonlaunch\"\n  Workspace ID: 1\n"
+    let id_opt = loon.core.window.niri_window_id(windows)
+    let .Some(id) = id_opt else { assert false; return }
+    assert id == "42"
+    // Otro App ID o sin título del selector no coincide.
+    let wrong_app = "Window ID 9: \"x\"\n  Title: \"loon-wallpaper-picker\"\n  App ID: \"other\"\n"
+    assert loon.core.window.niri_window_id(wrong_app) is .None
+    assert loon.core.window.niri_window_id("Window ID 9: \"x\"\n  Title: \"loon-launch\"\n  App ID: \"dev.loonbac.loonlaunch\"\n") is .None
+}
+
+test "center_window_argv_matches_niri_center_by_id" {
+    let argv = loon.core.window.center_window_argv("42")
+    assert argv.len() == 6u64
+    assert argv[0] == "niri"
+    assert argv[1] == "msg"
+    assert argv[2] == "action"
+    assert argv[3] == "center-window"
+    assert argv[4] == "--id"
+    assert argv[5] == "42"
+}

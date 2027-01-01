@@ -1,0 +1,106 @@
+//! Ciclo de ventana de fondos (T3.2f2a), espejo de `src/ui/mod.rs:441-555`.
+//! Tamaño lógico clamped por el output enfocado, títulos, y tiempos de las
+//! transiciones/centrado de Niri.
+namespace loon.core.window
+
+pub const WP_WIN_W: i32 = 1400
+pub const WP_WIN_H: i32 = 590
+pub const EDGE_MARGIN: i32 = 80
+pub const TITLE_APPS: str = "loon-launch"
+pub const TITLE_WALLPAPERS: str = "loon-wallpaper-picker"
+pub const FADE_OUT_MS: u64 = 110u64
+pub const FADE_IN_MS: u64 = 280u64
+pub const CENTER_DELAY_1_MS: u64 = 120u64
+pub const CENTER_DELAY_2_MS: u64 = 260u64
+
+/// Fase del fade de cambio de modo: `Out` (switch_to_wallpaper, 110 ms) e
+/// `In` (present_and_focus, 280 ms). Estado explícito, nunca banderas.
+@derive(Eq, Show)
+pub enum Fade {
+    Idle
+    Out { start_ms: u64 }
+    In { start_ms: u64 }
+}
+
+/// Réplica de `wallpaper_window_size` (`src/ui/mod.rs:540-548`): parte del
+/// output lógico enfocado, deja 80 px de margen por lado y clampa entre los
+/// mínimos de apps (`WIN_W`/`WIN_H`) y el máximo del carrusel (`WP_WIN_*`).
+pub fn wallpaper_window_size(out_w: i32, out_h: i32) -> (i32, i32) {
+    let w: i32 = std.num.min<i32>(
+        WP_WIN_W,
+        std.num.max<i32>(out_w - EDGE_MARGIN, loon.core.grid.WIN_W),
+    )
+    let h: i32 = std.num.min<i32>(
+        WP_WIN_H,
+        std.num.max<i32>(out_h - EDGE_MARGIN, loon.core.grid.WIN_H),
+    )
+    (w, h)
+}
+
+fn clamp01_f64(v: f64) -> f64 {
+    if !std.f64.is_finite(v) || v < 0.0 {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+fn ease_in_cubic(t: f64) -> f64 {
+    let p = clamp01_f64(t)
+    p * p * p
+}
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let u = 1.0 - clamp01_f64(t)
+    1.0 - u * u * u
+}
+
+fn elapsed_ms(start_ms: u64, now_ms: u64) -> u64 {
+    if now_ms > start_ms {
+        now_ms - start_ms
+    } else {
+        0u64
+    }
+}
+
+/// Opacidad de la raíz para el fade de transición (espejo de `fade_opacity`
+/// de `src/ui/mod.rs:587-612`: EaseInCubic al bajar, EaseOutCubic al subir).
+pub fn fade_alpha(f: Fade, now_ms: u64) -> f64 {
+    match f {
+        .Idle => 1.0
+        .Out { start_ms } => {
+            let t = elapsed_ms(start_ms, now_ms).to_f64() / FADE_OUT_MS.to_f64()
+            1.0 - ease_in_cubic(t)
+        }
+        .In { start_ms } => {
+            let t = elapsed_ms(start_ms, now_ms).to_f64() / FADE_IN_MS.to_f64()
+            ease_out_cubic(t)
+        }
+    }
+}
+
+pub fn fade_done(f: Fade, now_ms: u64) -> bool {
+    match f {
+        .Idle => true
+        .Out { start_ms } => elapsed_ms(start_ms, now_ms) >= FADE_OUT_MS
+        .In { start_ms } => elapsed_ms(start_ms, now_ms) >= FADE_IN_MS,
+    }
+}
+
+// Stubs TDD (se implementan tras observar RED).
+pub fn parse_logical_size(output: str) -> Option<(i32, i32)> {
+    let _ = output
+    .None
+}
+
+pub fn niri_window_id(windows: str) -> Option<str> {
+    let _ = windows
+    .None
+}
+
+pub fn center_window_argv(id: str) -> Vec<str> {
+    let _ = id
+    Vec.new<str>()
+}
