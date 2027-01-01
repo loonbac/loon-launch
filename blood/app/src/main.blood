@@ -740,7 +740,11 @@ fn reload_banner(
 /// Roll de cabecera de esta presentación: reloj en ms mezclado con un
 /// contador de aperturas; reproducible en tests mediante la función pura.
 fn next_roll(prev: u64, now_ms: u64) -> u64 {
-    (prev * 6364136223846793005u64 + now_ms * 1442695040888963407u64 + 1u64) ^ (now_ms >> 3u64)
+    // Multiplicación wrapping: el roll es un hash, no una magnitud; sin
+    // wrapping el overflow de u64 aborta el daemon al presentar (probe 0.0.29).
+    (prev.wrapping_mul(6364136223846793005u64)
+        .wrapping_add(now_ms.wrapping_mul(1442695040888963407u64))
+        .wrapping_add(1u64)) ^ (now_ms >> 3u64)
 }
 
 fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Unix, std.sys.Net } {
