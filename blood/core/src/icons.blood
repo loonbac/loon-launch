@@ -80,6 +80,14 @@ pub fn icon_candidates(icon: str, roots: [str]) -> Vec<str> {
                 std.path.join(std.path.join(tdir.clone(), "48x48"), "apps"),
                 file.clone(),
             ))
+            out.push(std.path.join(
+                std.path.join(std.path.join(tdir.clone(), "48x48"), "apps"),
+                svg_file.clone(),
+            ))
+            out.push(std.path.join(
+                std.path.join(std.path.join(tdir.clone(), "64x64"), "apps"),
+                svg_file.clone(),
+            ))
         }
         // Simbólicos del tema (`<icon>-symbolic.svg`, p.ej. las acciones
         // de poder del sistema); se rasterizan igual que el resto de SVG.
