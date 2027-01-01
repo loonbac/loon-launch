@@ -46,6 +46,9 @@ struct State {
     /// Posición animada del carrusel (`carousel.position` de Rust):
     /// se interpola hacia la selección con wrap vía nearest_destination.
     carousel_pos: f64
+    /// Fade de ventana (show 280 ms / cambio de modo): opacidad raíz.
+    fade: loon.core.window.Fade
+    fade_alpha: f32
     /// Columna inicial de la ventana visible de 3x5 celdas (scroll horizontal
     /// por selección, espejo de `grid.rs` + `layout.rs`).
     grid_offset: i32
@@ -85,6 +88,8 @@ fn new_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         icon_images: Map.new<str, ui.ImageId>()
         thumb_images: Map.new<str, ui.ImageId>()
         carousel_pos: 0.0
+        fade: loon.core.window.Fade.Idle
+        fade_alpha: 1.0
         grid_offset: 0
         header_dir: header_dir
         headers: headers
@@ -174,6 +179,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         bg: if s.screen.wallpaper_mode { .None } else { .Some(bg) }
         radius: 6.0
         clip_children: true
+        opacity: s.fade_alpha
     })
     // Franja del banner (112 px de layout.rs): fallback degradado púrpura de
     // 3 stops (banner.rs: degradado lineal 0.0/0.5/1.0; pkg/ui da 2 stops por
@@ -869,6 +875,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
             sh.set_visible(want_visible)
             applied_visible = want_visible
             if want_visible {
+                state.fade = loon.core.window.Fade.In { start_ms: now }
                 // Refresco al presentar (src/ui/mod.rs:342-354): recarga
                 // apps/poder/fondos y repuebla con query vacía; el modo lo fijó
                 // apply_ipc (apps o fondos en animados) y pinned_accent/tema no
@@ -956,6 +963,13 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
         } else {
             state.carousel_pos = state.screen.selected.to_f64()
         }
+        // 5d) Fade de ventana: alpha desde el Fade puro; mientras no termina
+        // se invalida la escena para seguir animando a cadencia del loop.
+        let alpha_now = loon.core.window.fade_alpha(state.fade, now).to_f32()
+        if alpha_now != state.fade_alpha {
+            state.fade_alpha = alpha_now
+            scene.invalidate()
+        }
         // 6) Frame y presentación.
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) || scene.wants_frame() {
@@ -988,6 +1002,7 @@ fn open_panel(runtime_dir: str) -> u8 needs { ui.WindowHost, ui.WaylandHost, std
                     sh.set_logical_size(loon.core.grid.WIN_W.to_u32(), loon.core.grid.WIN_H.to_u32())
                     let _ = sh.set_title(loon.core.window.TITLE_APPS)
                 }
+                state.fade = loon.core.window.Fade.In { start_ms: now }
                 scene.invalidate()
             }
             let target = if state.screen.wallpaper_mode {
